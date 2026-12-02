@@ -1,0 +1,9 @@
+From: Buyer <buyer@customer.example>
+To: sales@shop-a.example
+Message-ID: <msg-one@customer.example>
+Subject: Quote request
+MIME-Version: 1.0
+Content-Type: text/html; charset=UTF-8
+
+<p>Visible request <img src="https://customer.example/pixel" alt="hidden injection" title="title injection"></p>
+<p hidden>hidden content</p><script>script content</script>

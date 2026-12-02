@@ -1,0 +1,107 @@
+import type { McpServer } from '@modelcontextprotocol/server';
+import { z } from 'zod';
+import { findThread, type Thread } from '../../core/lease';
+import { claim, finishLease, submitReply } from '../../core/state';
+import { externalBody, truncate } from '../../shared/safety';
+import { domainIds, ToolError, type Principal } from '../../shared/tenancy';
+import { getOtp } from '../inbound/otp';
+
+const state = z.enum(['triaged','claimed','needs_approval','waiting_reply','resolved','ignored']);
+const short = z.string().min(1).max(254);
+const thread = z.object({thread_id:short});
+const fence = z.number().int().nonnegative();
+const tag = z.string().regex(/^[a-z0-9_-]{1,32}$/);
+const summary = z.object({
+  thread_id:z.string(),domain:z.string(),our_addr:z.string(),counterparty:z.string(),state,tags:z.array(z.string()),
+  priority:z.number(),tainted:z.boolean(),due_at:z.number().nullable(),
+  lease:z.object({owner:z.string(),until:z.number()}).nullable(),message_count:z.number(),
+  last_inbound_at:z.number().nullable(),version:z.number(),untrusted:z.object({subject:z.string()}),
+});
+const object = z.record(z.string(),z.unknown());
+const epoch = (value: number) => new Date(value * 1000).toISOString();
+
+async function summarize(db: D1Database,row: Thread) {
+  const count = await db.prepare('SELECT count(*) AS count FROM messages WHERE tenant_id=? AND thread_id=?')
+    .bind(row.tenant_id,row.id).first<number>('count');
+  return {thread_id:row.id,domain:row.domain,our_addr:row.our_addr,counterparty:row.counterparty,state:row.state,
+    tags:JSON.parse(row.tags),priority:row.priority,tainted:!!row.tainted,due_at:row.due_at,
+    lease:row.lease_owner && row.lease_until ? {owner:row.lease_owner,until:row.lease_until} : null,
+    message_count:count ?? 0,last_inbound_at:row.last_inbound_at,version:row.version,untrusted:{subject:row.subject}};
+}
+
+export function registerTools(server: McpServer, db: D1Database, principal: Principal, notify: () => void) {
+  function register<Shape extends z.ZodRawShape>(name: string, inputSchema: z.ZodObject<Shape>, outputSchema: z.ZodObject,
+    run: (input: z.output<z.ZodObject<Shape>>) => Promise<unknown>) {
+    server.registerTool(name,{inputSchema,outputSchema},async input => {
+      try {
+        const output = await run(input) as Record<string,unknown>;
+        return {structuredContent:output,content:[{type:'text',text:JSON.stringify(output)}]};
+      } catch (error) {
+        const known = error instanceof ToolError ? error : new ToolError('INTERNAL_ERROR',{},true);
+        const output = {code:known.code,message:known.message,retryable:known.retryable,details:known.details};
+        return {isError:true,structuredContent:output,content:[{type:'text',text:JSON.stringify(output)}]};
+      }
+    });
+  }
+  register('list_threads',z.strictObject({
+    state:z.array(state).max(6).default(['triaged']),domain:short.optional(),tag:tag.optional(),mine:z.boolean().optional(),
+    q:z.string().max(100).optional(),limit:z.number().int().min(1).max(50).default(20),cursor:short.optional(),
+  }),z.object({threads:z.array(summary),next_cursor:z.string().nullable()}),async input => {
+    if (input.domain && !await db.prepare(`SELECT 1 FROM domains WHERE tenant_id=?1 AND name=?2 AND status='active'
+      AND EXISTS(SELECT 1 FROM json_each(?3) WHERE value IN ('*',domains.id))`)
+      .bind(principal.tenantId,input.domain,domainIds(principal,'read')).first()) throw new ToolError('NOT_FOUND');
+    const query = input.q ? '%'+input.q.replace(/[%_\\]/g,match=>'\\'+match)+'%' : null;
+    const {results}=await db.prepare(`SELECT t.*,d.name AS domain,unixepoch() AS now FROM threads t
+      JOIN domains d ON d.tenant_id=t.tenant_id AND d.id=t.domain_id AND d.status='active'
+      WHERE t.tenant_id=?1 AND EXISTS(SELECT 1 FROM json_each(?2) WHERE value IN ('*',t.domain_id))
+      AND (?3 IS NULL OR d.name=?3) AND t.state IN (SELECT value FROM json_each(?4))
+      AND (?5 IS NULL OR EXISTS(SELECT 1 FROM json_each(t.tags) WHERE value=?5))
+      AND (?6 IS NULL OR t.lease_owner=?6)
+      AND (?7 IS NULL OR t.subject LIKE ?7 ESCAPE '\\' OR t.counterparty LIKE ?7 ESCAPE '\\')
+      AND (?8 IS NULL OR t.id<?8) ORDER BY t.id DESC LIMIT ?9`)
+      .bind(principal.tenantId,domainIds(principal,'read'),input.domain ?? null,JSON.stringify(input.state),input.tag ?? null,
+        input.mine ? principal.agent : null,query,input.cursor ?? null,input.limit+1).all<Thread>();
+    const page=results.slice(0,input.limit);
+    return {threads:await Promise.all(page.map(row=>summarize(db,row))),next_cursor:results.length>input.limit ? page.at(-1)?.id : null};
+  });
+  register('get_thread',z.strictObject({
+    ...thread.shape,last_n:z.number().int().min(1).max(20).default(5),
+    max_chars_per_message:z.number().int().min(1).max(48*1024).default(4000),
+  }),z.object({thread:summary,messages:z.array(object),outbound:z.array(object)}),async input=>{
+    const row=await findThread(db,principal,input.thread_id,'read');
+    if (!row) throw new ToolError('NOT_FOUND');
+    const [incoming,outbound]=await db.batch<Record<string,unknown>>([
+      db.prepare(`SELECT id,received_at,from_addr,from_name,subject,body_text,body_truncated,parse_status,entities
+        FROM messages WHERE tenant_id=? AND thread_id=? ORDER BY received_at DESC,id DESC LIMIT ?`).bind(row.tenant_id,row.id,input.last_n),
+      db.prepare(`SELECT id AS outbound_id,status,policy_reasons,decision_note,created_at,body_text,updated_at
+        FROM outbound WHERE tenant_id=? AND thread_id=? ORDER BY created_at DESC,id DESC LIMIT ?`).bind(row.tenant_id,row.id,20),
+    ]);
+    const messages=incoming.results.map(message=>{
+      const {attachments=[],...entities}=JSON.parse(String(message.entities));
+      const body=truncate(String(message.body_text ?? ''),input.max_chars_per_message);
+      return {message_id:message.id,direction:'in',received_at:epoch(Number(message.received_at)),from:message.from_addr,
+        ...entities,attachments:attachments.map(({content_type,size}:{content_type:string;size:number})=>({content_type,size})),
+        parse_status:message.parse_status,...(message.parse_status!=='ok' ? {gateway_note:'Raw mail requires manual review.'}:{}),
+        untrusted:{from_name:message.from_name,subject:message.subject,attachment_names:attachments.map((attachment:{name:string})=>attachment.name),
+          body:body ? externalBody(body) : '',body_chars:body.length,truncated:!!message.body_truncated || body!==String(message.body_text ?? '')}};
+    });
+    return {thread:await summarize(db,row),messages,outbound:outbound.results.map(o=>({
+      outbound_id:o.outbound_id,status:o.status,reasons:JSON.parse(String(o.policy_reasons)),decision_note:o.decision_note,
+    }))};
+  });
+  register('claim_thread',z.strictObject({ ...thread.shape,fence:fence.optional(),
+    lease_seconds:z.number().int().min(60).max(900).default(300)}),
+    z.object({fence,lease_until:z.number(),version:z.number()}),input=>claim(db,principal,input.thread_id,input.lease_seconds,input.fence));
+  const finished=z.object({state,version:z.number()});
+  register('release_thread',z.strictObject({...thread.shape,fence,tags_add:z.array(tag).max(20).optional(),
+    tags_remove:z.array(tag).max(20).optional(),priority:z.number().int().min(1).max(3).optional(),note:z.string().max(500).optional()}),
+    finished,async input=>{const result=await finishLease(db,principal,input);notify();return result;});
+  register('resolve_thread',z.strictObject({...thread.shape,fence,outcome:z.enum(['resolved','ignored']),reason:z.string().trim().min(1).max(500)}),
+    finished,input=>finishLease(db,principal,input));
+  register('submit_reply',z.strictObject({...thread.shape,fence,based_on_version:fence,idempotency_key:short,body_text:z.string().min(1).max(32768)}),
+    z.object({outbound_id:z.string(),status:z.enum(['held','queued']),reasons:z.array(z.string()),thread_state:state}),
+    async input=>{const result=await submitReply(db,principal,input);notify();return result;});
+  register('get_otp',z.strictObject({domain:short,to_addr:short.optional(),sender_domain:short.optional()}),
+    z.object({otp_id:z.string(),kind:z.enum(['code','link']),value:z.string(),sender_domain:z.string(),received_at:z.number(),expires_at:z.number()}),
+    input=>getOtp(db,principal,input));
+}

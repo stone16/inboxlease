@@ -1,0 +1,24 @@
+import { domainIds, type Principal } from '../shared/tenancy';
+
+export function threadGuard(action: string) {
+  return `t.id=?1 AND t.tenant_id=?2 AND EXISTS (
+    SELECT 1 FROM domains d WHERE d.id=t.domain_id AND d.tenant_id=t.tenant_id AND d.status='active')
+    AND EXISTS (SELECT 1 FROM json_each(?3) WHERE value IN ('*',t.domain_id))`;
+}
+
+export function threadKey(principal: Principal, threadId: string, action = 'draft') {
+  return [threadId, principal.tenantId, domainIds(principal, action)] as const;
+}
+
+export interface Thread {
+  id: string; tenant_id: string; domain_id: string; domain: string; subject: string;
+  our_addr: string; counterparty: string; state: string; version: number; fence: number;
+  lease_owner: string | null; lease_until: number | null; now: number; tainted: number;
+  tags: string; priority: number; due_at: number | null; last_inbound_at: number | null;
+}
+
+export function findThread(db: D1Database, principal: Principal, threadId: string, action = 'draft') {
+  return db.prepare(`SELECT t.*,d.name AS domain,unixepoch() AS now FROM threads t
+    JOIN domains d ON d.tenant_id=t.tenant_id AND d.id=t.domain_id WHERE ${threadGuard(action)}`)
+    .bind(...threadKey(principal, threadId, action)).first<Thread>();
+}

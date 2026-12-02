@@ -1,0 +1,24 @@
+## Where things live
+
+| Path | Responsibility |
+| --- | --- |
+| migrations/ | D1 schema |
+| src/core/ | Thread transitions, leases, policy and quotas |
+| src/engine/ | Email, MCP, outbound dispatch, webhooks and scheduled work |
+| src/shared/ | Input safety and tenancy |
+| test/ | Local workerd verification |
+
+## Data-plane rules
+
+- Derive tenant IDs from authenticated principals or authoritative database rows.
+- Use composite foreign keys and scope every tenant query.
+- Change thread state only in `src/core/state.ts`. Guard dependent writes with a credential row in a D1 batch.
+- Keep D1 read replication disabled. Use primary queries only.
+- Keep tenancy exemptions statement-scoped and update the test when adding one.
+- Stream mail above 2 MiB without buffering the full message. Wrap external text in the MCP untrusted envelope.
+- Keep mail bodies, OTP values, credentials and signing keys out of logs.
+- Route OTP raw mail exclusively to the tenant-scoped ephemeral prefix.
+- Require human approval for outbound mail. Never retry an ambiguous provider result automatically.
+- Use synthetic email and reserved domains in examples and tests.
+
+Run `npm run typecheck` and `npm test` locally.

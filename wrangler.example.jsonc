@@ -1,0 +1,26 @@
+{
+  "name": "inboxlease",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-08-22",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "api.mail-gw.example.net", "custom_domain": true },
+    { "pattern": "app.mail-gw.example.net", "custom_domain": true }
+  ],
+  // Keep D1 Read Replication disabled on the database. Verify before deployment.
+  "d1_databases": [{ "binding": "DB", "database_name": "inboxlease", "database_id": "00000000-0000-0000-0000-000000000000" }],
+  "r2_buckets": [{ "binding": "MAIL", "bucket_name": "inboxlease" }],
+  "send_email": [{ "name": "EMAIL" }],
+  "vars": {
+    "API_HOST": "api.mail-gw.example.net",
+    "APP_HOST": "app.mail-gw.example.net",
+    "CONSOLE_AUTH": "magic_link",
+    "TEAM_DOMAIN": "",
+    "POLICY_AUD": "",
+    "LOGIN_FROM": "login@mail-gw.example.net",
+    "MAX_GLOBAL_SENDS_PER_DAY": "100"
+  },
+  "triggers": { "crons": ["* * * * *"] }
+}
