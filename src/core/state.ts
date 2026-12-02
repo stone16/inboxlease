@@ -57,7 +57,7 @@ export async function finishLease(db: D1Database, p: Principal, input: {
 
 export async function submitReply(db: D1Database, p: Principal, input: {
   thread_id: string; fence: number; based_on_version: number; idempotency_key: string; body_text: string;
-}) {
+}, appHost: string) {
   const row = await findThread(db,p,input.thread_id);
   if (!row) throw new ToolError('NOT_FOUND');
   if (byteLength(input.body_text)>OUTBOUND_BODY_BYTES) throw new ToolError('BODY_TOO_LARGE');
@@ -103,8 +103,8 @@ export async function submitReply(db: D1Database, p: Principal, input: {
       db.prepare(`UPDATE threads SET state='needs_approval',lease_owner=NULL,lease_until=NULL,version=version+1,
         updated_at=unixepoch(),last_actor='agent:'||?4 WHERE tenant_id=?1 AND id=?3 AND ${guard}`).bind(p.tenantId,out,row.id,p.agent),
       fanout(db,p.tenantId,row.domain_id,'approval.requested',
-        `json_object('thread_id',o.thread_id,'outbound_id',o.id,'reasons',json(o.policy_reasons))`,
-        `JOIN outbound o ON o.tenant_id=d.tenant_id AND o.domain_id=d.id WHERE d.tenant_id=?3 AND d.id=?4 AND o.id=?5`,[out]),
+        `json_object('thread_id',o.thread_id,'outbound_id',o.id,'reasons',json(o.policy_reasons),'console_url','https://'||?6||'/t/'||tn.slug||'/console/queue?open='||o.id)`,
+        `JOIN outbound o ON o.tenant_id=d.tenant_id AND o.domain_id=d.id JOIN tenants tn ON tn.id=d.tenant_id WHERE o.id=?5`,[out,appHost]),
       db.prepare(`INSERT INTO audit_log(id,tenant_id,at,actor,action,domain_id,thread_id,target_id)
         SELECT ?3,?1,unixepoch(),'agent:'||?4,'outbound.submit',?5,?6,?2 WHERE ${guard}`)
         .bind(p.tenantId,out,id('aud'),p.agent,row.domain_id,row.id),
@@ -152,7 +152,9 @@ export async function recordInbound(db: D1Database, m: {
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,unixepoch(),?,?,?,?,?,?,?) ON CONFLICT(domain_id,raw_sha256) DO NOTHING`)
       .bind(m.msgId,m.tenant,m.domain,m.thread,m.rfcId,m.irt,m.refs,m.from,m.fromName,m.reply,m.recipients,m.cc,m.subject,m.key,m.hash,m.size,m.body,+m.truncated,m.entities,m.parseStatus),
     db.prepare(`UPDATE outbound SET status='held',version=version+1,updated_at=unixepoch(),
-      policy_reasons=json_insert(policy_reasons,'$[#]','NEW_INBOUND') WHERE tenant_id=?1 AND thread_id=?2 AND status='queued'
+      policy_reasons=CASE WHEN EXISTS(SELECT 1 FROM json_each(policy_reasons) WHERE value='NEW_INBOUND')
+        THEN policy_reasons ELSE json_insert(policy_reasons,'$[#]','NEW_INBOUND') END
+      WHERE tenant_id=?1 AND thread_id=?2 AND status IN ('queued','held')
       AND EXISTS(SELECT 1 FROM messages WHERE tenant_id=?1 AND id=?3)`).bind(m.tenant,m.thread,m.msgId),
     db.prepare(`UPDATE threads SET version=version+1,last_inbound_at=unixepoch(),updated_at=unixepoch(),tainted=max(tainted,?4),
       last_actor='system',state=CASE WHEN state IN ('claimed','needs_approval') THEN state
@@ -171,8 +173,8 @@ export async function recordInbound(db: D1Database, m: {
         SELECT ?,tenant_id,domain_id,id,?,?,?,?,raw_key,received_at,received_at+600 FROM messages WHERE tenant_id=? AND id=?`)
         .bind(otpId,m.to,m.from.split('@')[1] ?? '',m.otp.kind,m.otp.value,m.tenant,m.msgId),
       fanout(db,m.tenant,m.domain,'otp.received',
-        `json_object('otp_id',o.id,'sender_domain',o.sender_domain,'kind',o.kind,'expires_at',strftime('%Y-%m-%dT%H:%M:%SZ',o.expires_at,'unixepoch'))`,
-        `JOIN otp_codes o ON o.tenant_id=d.tenant_id AND o.domain_id=d.id WHERE d.tenant_id=?3 AND d.id=?4 AND o.id=?5`,[otpId]),
+        `json_object('otp_id',o.id,'to_addr',o.to_addr,'sender_domain',o.sender_domain,'kind',o.kind,'expires_at',strftime('%Y-%m-%dT%H:%M:%SZ',o.expires_at,'unixepoch'))`,
+        `JOIN otp_codes o ON o.tenant_id=d.tenant_id AND o.domain_id=d.id WHERE o.id=?5`,[otpId]),
     );
   } else statements.push(ready(db,m.tenant,m.domain,m.thread,'inbound','messages',m.msgId));
   const results = await db.batch(statements);
@@ -232,16 +234,18 @@ export async function recoverLease(db: D1Database, row: {id:string;tenant_id:str
 
 export async function decideOutbound(db:D1Database, human:{tenantId:string;userId:string}, input:{
   id:string;version:number;decision:'approve'|'reject'|'confirm_sent'|'retry'|'void';
-  body?:string;note?:string;confirmedUnsent?:boolean;
+  body?:string;note?:string;confirmedUnsent?:boolean;reviewedInbound?:boolean;
 }) {
   if ((input.decision==='reject' || input.decision==='void') && !input.note?.trim()) throw new ToolError('REASON_REQUIRED');
   if (input.decision==='retry' && input.confirmedUnsent!==true) throw new ToolError('CONFIRMATION_REQUIRED');
   if (input.body!==undefined && (input.decision!=='approve' || !input.body.trim() ||
       byteLength(input.body)>OUTBOUND_BODY_BYTES)) throw new ToolError('INVALID_BODY');
 
-  const row=await db.prepare('SELECT thread_id,domain_id FROM outbound WHERE tenant_id=? AND id=?')
-    .bind(human.tenantId,input.id).first<{thread_id:string;domain_id:string}>();
+  const row=await db.prepare('SELECT thread_id,domain_id,policy_reasons,version FROM outbound WHERE tenant_id=? AND id=?')
+    .bind(human.tenantId,input.id).first<{thread_id:string;domain_id:string;policy_reasons:string;version:number}>();
   if (!row) throw new ToolError('NOT_FOUND');
+  if (input.decision==='approve' && row.version===input.version && !input.reviewedInbound &&
+      (JSON.parse(row.policy_reasons) as string[]).includes('NEW_INBOUND')) throw new ToolError('NEW_INBOUND_REVIEW_REQUIRED');
   const previous=input.decision==='approve' || input.decision==='reject' ? 'held' : 'unknown';
   const next={approve:'queued',reject:'rejected',confirm_sent:'sent',retry:'queued',void:'cancelled'}[input.decision];
   const receipt=id('aud');
@@ -251,23 +255,30 @@ export async function decideOutbound(db:D1Database, human:{tenantId:string;userI
       SELECT ?1,o.tenant_id,unixepoch(),?2,?3,o.domain_id,o.thread_id,o.id FROM outbound o
       JOIN threads t ON t.tenant_id=o.tenant_id AND t.domain_id=o.domain_id AND t.id=o.thread_id
       WHERE o.tenant_id=?4 AND o.id=?5 AND o.version=?6 AND o.status=?7
-      AND t.state IN ('needs_approval','waiting_reply')`)
-      .bind(receipt,actor,'outbound.'+input.decision,human.tenantId,input.id,input.version,previous),
-    db.prepare(`UPDATE outbound SET status=?1,version=version+1,updated_at=unixepoch(),
-      original_body=CASE WHEN ?2 IS NULL THEN original_body ELSE COALESCE(original_body,body_text) END,
-      body_text=COALESCE(?2,body_text),decision_note=?3,decided_by=?4,decided_at=unixepoch(),
-      next_attempt_at=CASE WHEN ?1='queued' THEN unixepoch() END,
-      attempts=CASE WHEN ?8='retry' THEN 0 ELSE attempts END
-      WHERE tenant_id=?5 AND id=?6 AND EXISTS(SELECT 1 FROM audit_log WHERE tenant_id=?5 AND id=?7)`)
-      .bind(next,input.body ?? null,input.note ?? null,actor,human.tenantId,input.id,receipt,input.decision),
+      AND t.state IN ('needs_approval','waiting_reply')
+      AND (?8<>'approve' OR ?9=1 OR NOT EXISTS(SELECT 1 FROM json_each(o.policy_reasons) WHERE value='NEW_INBOUND'))`)
+      .bind(receipt,actor,'outbound.'+input.decision,human.tenantId,input.id,input.version,previous,input.decision,+!!input.reviewedInbound),
     db.prepare(`UPDATE threads SET state=CASE
       WHEN ?1='queued' THEN 'waiting_reply' WHEN ?1 IN ('rejected','cancelled') THEN 'triaged'
-      WHEN version>(SELECT based_on_version+3 FROM outbound WHERE tenant_id=?2 AND id=?6)
+      WHEN EXISTS (SELECT 1 FROM outbound o WHERE o.tenant_id=?2 AND o.id=?6 AND CASE
+        WHEN o.approved_inbound_id IS NULL THEN EXISTS (SELECT 1 FROM messages m
+          WHERE m.tenant_id=?2 AND m.thread_id=?4 AND m.received_at>=COALESCE(o.decided_at,o.created_at))
+        ELSE o.approved_inbound_id IS NOT COALESCE((SELECT id FROM messages
+          WHERE tenant_id=?2 AND thread_id=?4 ORDER BY rowid DESC LIMIT 1),'') END)
       THEN 'triaged' ELSE 'waiting_reply' END,
       last_outbound_at=CASE WHEN ?1='sent' THEN unixepoch() ELSE last_outbound_at END,
       version=version+1,updated_at=unixepoch(),last_actor=?3,lease_owner=NULL,lease_until=NULL
       WHERE tenant_id=?2 AND id=?4 AND EXISTS(SELECT 1 FROM audit_log WHERE tenant_id=?2 AND id=?5)`)
       .bind(next,human.tenantId,actor,row.thread_id,receipt,input.id),
+    db.prepare(`UPDATE outbound SET status=?1,version=version+1,updated_at=unixepoch(),
+      original_body=CASE WHEN ?2 IS NULL THEN original_body ELSE COALESCE(original_body,body_text) END,
+      body_text=COALESCE(?2,body_text),decision_note=?3,decided_by=?4,decided_at=unixepoch(),
+      approved_inbound_id=CASE WHEN ?8='approve' THEN COALESCE((SELECT id FROM messages
+        WHERE tenant_id=?5 AND thread_id=outbound.thread_id ORDER BY rowid DESC LIMIT 1),'') ELSE approved_inbound_id END,
+      next_attempt_at=CASE WHEN ?1='queued' THEN unixepoch() END,
+      attempts=CASE WHEN ?8='retry' THEN 0 ELSE attempts END
+      WHERE tenant_id=?5 AND id=?6 AND EXISTS(SELECT 1 FROM audit_log WHERE tenant_id=?5 AND id=?7)`)
+      .bind(next,input.body ?? null,input.note ?? null,actor,human.tenantId,input.id,receipt,input.decision),
     ready(db,human.tenantId,row.domain_id,row.thread_id,input.decision==='void' ? 'voided' :
       input.decision==='reject' ? 'rejected' : 'inbound','audit_log',receipt),
   ]);

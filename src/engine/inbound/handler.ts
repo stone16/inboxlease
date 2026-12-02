@@ -38,11 +38,13 @@ async function streamArchive(bucket: R2Bucket, key: string, raw: ReadableStream<
 
 export async function inbound(message: Pick<ForwardableEmailMessage,'to'|'from'|'headers'|'raw'|'rawSize'|'setReject'>,env: Env,ctx: Pick<ExecutionContext,'waitUntil'>) {
   const to = mailbox(message.to);
+  const fromHeader=message.headers.get('from') ?? '';
+  const headerSender=mailbox(/<([^<>]+)>/.exec(fromHeader)?.[1] ?? fromHeader);
   const domain = to && await env.DB.prepare(`SELECT id,tenant_id,name,reply_sla_minutes,
     strftime('%Y/%m','now') AS archive_month FROM domains WHERE name=? AND status='active' /* tenancy: inbound-resolve */`)
     .bind(to.split('@')[1]).first<{id:string;tenant_id:string;name:string;reply_sla_minutes:number|null;archive_month:string}>();
   if (!to || !domain || message.rawSize > MAIL_MAX_BYTES ||
-      (env.LOGIN_FROM && [message.from.toLowerCase(),message.headers.get('from')?.toLowerCase()].includes(env.LOGIN_FROM.toLowerCase()))) {
+      (env.LOGIN_FROM && [message.from.toLowerCase(),headerSender].includes(env.LOGIN_FROM.toLowerCase()))) {
     message.setReject('mailbox unavailable');
     return;
   }
@@ -95,7 +97,11 @@ export async function inbound(message: Pick<ForwardableEmailMessage,'to'|'from'|
   const counterparty = (!mismatch && reply) || sender || '';
   const auth = authentication(message.headers);
   const auto = automated(message.headers,message.from.toLowerCase()) || !counterparty;
+  const contacted=await db.prepare("SELECT id FROM outbound WHERE tenant_id=? AND domain_id=? AND to_addr=? AND status='sent' LIMIT 1")
+    .bind(tenant,domain.id,counterparty).first();
   const flags = [
+    ...(!contacted ? ['first_contact'] : []),
+    ...(parsed?.attachments.length ? ['has_attachment'] : []),
     ...(auto ? ['automated_sender'] : []), ...(mismatch ? ['reply_to_mismatch'] : []),
     ...(auth.dmarc==='fail' ? ['spoof_suspect'] : []),
     ...(header.suspicious || body.suspicious || !sender ? ['suspected_injection'] : []),

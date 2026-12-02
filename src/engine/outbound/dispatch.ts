@@ -11,7 +11,7 @@ export async function dispatchOne(env: Env,tenant: string,outboundId: string) {
   if (!Number.isSafeInteger(globalLimit) || globalLimit<=0) return;
   const row = await env.DB.prepare(`UPDATE outbound SET status='sending',attempts=attempts+1,version=version+1,updated_at=unixepoch()
     WHERE tenant_id=? AND id=? AND status='queued' AND COALESCE(next_attempt_at,0)<=unixepoch()
-    AND (SELECT count(*) FROM outbound WHERE status IN ('sending','sent','unknown') AND updated_at>=unixepoch('now','start of day'))<?
+    AND (SELECT count(*) FROM outbound /* tenancy: cron-global */ WHERE status IN ('sending','sent','unknown') AND updated_at>=unixepoch('now','start of day'))<?
     RETURNING *`).bind(tenant,outboundId,globalLimit).first<SendingRow>();
   if (!row) return;
   const headers: Record<string,string> = {'X-Gateway-Ref':row.id};

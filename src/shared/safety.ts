@@ -29,11 +29,11 @@ export function mailbox(value: string) {
 
 export function webhookUrl(input: string, gatewayHosts: readonly string[]) {
   const url = new URL(input);
-  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  const host = url.hostname.toLowerCase().replace(/\.+$/, '');
   if (url.protocol !== 'https:' || url.port || url.username || url.password || url.hash ||
       !host.includes('.') || host.includes(':') || /^[\d.]+$/.test(host) ||
       /\.(local|internal|localhost)$/.test(host) ||
-      gatewayHosts.some(gateway => gateway.toLowerCase().replace(/\.$/, '') === host)) {
+      gatewayHosts.some(gateway => gateway.toLowerCase().replace(/\.+$/, '') === host)) {
     throw new Error('INVALID_WEBHOOK_URL');
   }
   return url;
@@ -65,15 +65,18 @@ export function id(prefix: string) {
   return prefix + '_' + timestamp + Array.from(random, byte => alphabet[byte & 31]).join('');
 }
 
-export function detectOtp(text: string): {kind: 'code' | 'link'; value: string} | null {
-  const sample = text.slice(0, 2300);
-  const keyword = /verification code|one[- ]time|login code|2FA|验证码|校验码|动态码/i.exec(sample);
-  if (!keyword) return null;
+export function detectOtp(text: string, maxChars = 2300): {kind: 'code' | 'link'; value: string} | null {
+  const sample = text.slice(0, maxChars);
+  const keywords = [...sample.matchAll(/verification code|one[- ]time|login code|2FA|验证码|校验码|动态码/gi)];
+  if (!keywords.length) return null;
   const link = sample.match(/https:\/\/[^\s<>"']+/gi)?.find(url => /verify|confirm|magic|login|signin|token=/i.test(url));
   if (link) return { kind: 'link', value: link };
-  const start = Math.max(0, keyword.index - 80);
-  const near = sample.slice(start, keyword.index + keyword[0].length + 80);
-  const code = near.match(/(?<![\w$.,+-])(?:\d{4,8}|(?=[A-Z0-9]{6,8}\b)(?=[A-Z]*\d)[A-Z0-9]+)(?![\w.,+-])/g)
-    ?.find(value => !/^(19|20)\d{2}$/.test(value));
-  return code ? {kind: 'code', value: code} : null;
+  for (const keyword of keywords) {
+    const start = Math.max(0, keyword.index - 80);
+    const near = sample.slice(start, keyword.index + keyword[0].length + 80);
+    const code = near.match(/(?<![\w$.,+-])(?:\d{4,8}|(?=[A-Z0-9]{6,8}\b)(?=[A-Z]*\d)[A-Z0-9]+)(?![\w+-]|[.,]\d)/g)
+      ?.find(value => !/^(19|20)\d{2}$/.test(value));
+    if (code) return {kind: 'code', value: code};
+  }
+  return null;
 }

@@ -9,7 +9,7 @@ export async function members(db:D1Database,email:string) {
   const {results}=await db.prepare(`SELECT m.tenant_id,t.slug,m.user_id,m.role FROM users u
     JOIN memberships m ON m.user_id=u.id JOIN tenants t ON t.id=m.tenant_id
     WHERE u.email=? AND NOT EXISTS(SELECT 1 FROM domains
-      WHERE status='active' AND name=substr(u.email,instr(u.email,'@')+1) /* tenancy: login-domain */)
+      WHERE status='active' AND name=substr(u.email,instr(u.email,'@')+1) /* tenancy: auth-token */)
     ORDER BY t.slug LIMIT 100`).bind(email).all<Member>();
   return results;
 }

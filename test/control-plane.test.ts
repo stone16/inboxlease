@@ -176,11 +176,17 @@ it('approves, edits, rejects and reconciles unknown sends through the queue',asy
       from_addr,to_addr,subject,body_text,based_on_version,policy_reasons,created_at,updated_at)
       VALUES (?1,'ten_a',?2,'thr_a','worker',?1,'hash',?3,'sales@shop-a.example','buyer@customer.example','Re: Quote','Original',0,'["TAINTED"]',0,0)`)
       .bind(out,domA,status).run();
+    if (decision==='edit') await db.prepare("UPDATE outbound SET policy_reasons=? WHERE tenant_id='ten_a' AND id=?")
+      .bind(JSON.stringify(["TAINTED","NEW_INBOUND"]),out).run();
     const html=await (await browser.hit('/console/queue?open='+out)).text();
     expect(html).toContain('X-Gateway-Ref: '+out);
     expect(html).toContain('TAINTED');
+    if (decision==='edit') {
+      expect(html).toContain('name="reviewed" value="yes" required');
+      expect((await browser.hit('/console/queue',{id:out,version:"0",decision,body:"Edited"})).status).toBe(400);
+    }
     if (decision==='retry') expect((await browser.hit('/console/queue',{id:out,version:'0',decision})).status).toBe(400);
-    expect((await browser.hit('/console/queue',{id:out,version:'0',decision,body:'Edited',note:'Reviewed',unsent:'yes'})).status).toBe(303);
+    expect((await browser.hit('/console/queue',{id:out,version:'0',decision,body:'Edited',note:'Reviewed',unsent:'yes',reviewed:'yes'})).status).toBe(303);
     expect(await db.prepare("SELECT status FROM outbound WHERE tenant_id='ten_a' AND id=?").bind(out).first('status')).toBe(expected);
     if (decision==='edit') expect(sends.at(-1)?.text).toBe('Edited');
   }
@@ -262,4 +268,15 @@ it('fences manual thread changes and records the human reason in audit',async()=
   expect((await browser.hit('/console/threads/thr_a',{action:'close',version:'3',reason:'Done'})).status).toBe(303);
   expect(await db.prepare("SELECT actor,detail FROM audit_log WHERE tenant_id='ten_a' AND action='thread.close'").first())
     .toMatchObject({actor:'human:usr_a',detail:'{"reason":"Done"}'});
+});
+
+it('limits Magic Links independently by email and trusted IP',async()=>{
+  const browser=new Browser();
+  await browser.hit('/auth/login');
+  for (let n=1;n<=4;n++) await browser.hit('/auth/login',{email:owner},{'CF-Connecting-IP':'192.0.2.'+n});
+  expect(sends).toHaveLength(3);
+  for (let n=0;n<10;n++) await browser.hit('/auth/login',{email:'guest'+n+'@customer.example'},{'CF-Connecting-IP':'192.0.2.20'});
+  await browser.hit('/auth/login',{email:'another@customer.example'},{'CF-Connecting-IP':'192.0.2.20'});
+  expect(await db.prepare('SELECT max(n) AS maximum FROM (SELECT count(*) n FROM login_tokens GROUP BY ip_hmac)').first('maximum')).toBe(10);
+  expect(await db.prepare('SELECT count(*) n FROM login_tokens').first('n')).toBe(13);
 });

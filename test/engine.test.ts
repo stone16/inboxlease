@@ -2,13 +2,15 @@ import { env } from 'cloudflare:workers';
 import { applyD1Migrations } from 'cloudflare:test';
 import { beforeEach, expect, it, vi } from 'vitest';
 import worker from '../src/index';
-import { claim, decideOutbound, submitReply } from '../src/core/state';
+import { claim, decideOutbound, submitReply as submitReplyForHost } from '../src/core/state';
 import { inbound } from '../src/engine/inbound/handler';
 import { getOtp } from '../src/engine/inbound/otp';
 import { dispatchOne } from '../src/engine/outbound/dispatch';
 import { deliverDue } from '../src/engine/events/deliver';
 import { cron } from '../src/engine/cron';
 import { activateDomain, checkInbound, insertToken, insertWebhook } from '../src/core/quota';
+import { effectivePlan } from '../src/billing/provider';
+import { holdReasons } from '../src/core/policy';
 import { id, MAIL_MAX_BYTES, PARSE_MAX_BYTES, sha256, webhookUrl } from '../src/shared/safety';
 import type { Env, Principal } from '../src/shared/tenancy';
 import contact from './fixtures/contact.eml?raw';
@@ -25,6 +27,8 @@ const tick = () => {
 };
 const base:Env={...bindings,DB:db,MAIL:bindings.MAIL,API_HOST:'api.mail-gw.example.net',APP_HOST:'app.mail-gw.example.net',
   LOGIN_FROM:'login@mail-gw.example.net',WEBHOOK_MASTER_KEY:'synthetic'};
+const submitReply=(db:D1Database, principal:Principal, input:Parameters<typeof submitReplyForHost>[2]) =>
+  submitReplyForHost(db,principal,input,base.APP_HOST);
 const setup = async () => {
   await applyD1Migrations(db,bindings.MIGRATIONS);
   for (const table of ['deliveries','webhooks','otp_codes','audit_log','outbound','messages','threads','tokens','domains','tenants']) {
@@ -37,11 +41,11 @@ const setup = async () => {
 };
 beforeEach(setup);
 
-const receive = async (wire: string, to='sales@shop-a.example') => {
+const receive = async (wire: string, to='sales@shop-a.example', headers=new Headers()) => {
   const raw=new TextEncoder().encode(wire.replace(/\r?\n/g,'\r\n'));
   const {ctx,pending}=tick();
   const rejected:string[]=[];
-  await inbound({from:'buyer@customer.example',to,headers:new Headers(),raw:new Response(raw).body!,
+  await inbound({from:'buyer@customer.example',to,headers,raw:new Response(raw).body!,
     rawSize:raw.length,setReject(reason){rejected.push(reason);}},base,ctx);
   await Promise.all(pending);
   return rejected;
@@ -146,6 +150,12 @@ it('lists and calls the seven stateless MCP tools with untrusted HTML content',a
   const tools=await rpc('tools/list');
   expect(tools.tools?.map(tool=>tool.name).sort()).toEqual(['claim_thread','get_otp','get_thread','list_threads','release_thread','resolve_thread','submit_reply']);
   const call=async(name:string,args:Record<string,unknown>={})=>(await rpc('tools/call',{name,arguments:args})).structuredContent!;
+  await receive(contact,'sales@shop-b.example');
+  const foreign=(await db.prepare("SELECT id FROM threads WHERE tenant_id='ten_b'").first<string>("id"))!;
+  expect(await call("list_threads",{domain:"shop-b.example"})).toMatchObject({code:"NOT_FOUND"});
+  for (const [name,args] of [
+    ["get_thread",{}],["claim_thread",{}],["release_thread",{fence:0}],["resolve_thread",{fence:0,outcome:"resolved",reason:"Handled"}],
+  ] as const) expect(await call(name,{thread_id:foreign,...args})).toMatchObject({code:"NOT_FOUND"});
   const listing=await call('list_threads');
   const {thread_id}=(listing.threads as {thread_id:string}[])[0];
   const detail=JSON.stringify(await call('get_thread',{thread_id}));
@@ -162,8 +172,15 @@ it('lists and calls the seven stateless MCP tools with untrusted HTML content',a
   const next=await call("list_threads");
   const target=(next.threads as {thread_id:string}[])[0].thread_id;
   const draft=await call("claim_thread",{thread_id:target});
-  expect(await call("submit_reply",{thread_id:target,fence:draft.fence,based_on_version:draft.version,
-    idempotency_key:"proposal",body_text:"Thanks for your inquiry."})).toMatchObject({status:"held"});
+  const submitted=await call("submit_reply",{thread_id:target,fence:draft.fence,based_on_version:draft.version,
+    idempotency_key:"proposal",body_text:"Thanks for your inquiry."});
+  expect(submitted.status).toBe("held");
+  await decideOutbound(db,{tenantId:"ten_a",userId:"usr_a"},{id:String(submitted.outbound_id),version:0,decision:"approve"});
+  await dispatchOne({...base,EMAIL:{async send(){return {messageId:"<receipt@customer.example>"}}} as SendEmail},"ten_a",String(submitted.outbound_id));
+  expect((await call("get_thread",{thread_id:target,max_chars_per_message:6})).messages).toEqual(expect.arrayContaining([
+    expect.objectContaining({direction:"out",ours:{body:"Thanks"},sent_at:expect.any(String)}),
+    expect.objectContaining({direction:"in"}),
+  ]));
 
 });
 
@@ -264,7 +281,9 @@ it('re-holds an approved reply when new mail lands and never retries unknown sen
     .bind(draft.outbound_id).first<{status:string;version:number;policy_reasons:string}>();
   expect(row?.status).toBe('held');
   expect(row?.policy_reasons).toContain('NEW_INBOUND');
-  await decideOutbound(db,human,{id:draft.outbound_id,version:row!.version,decision:'approve'});
+  await expect(decideOutbound(db,human,{id:draft.outbound_id,version:row!.version,decision:'approve'}))
+    .rejects.toMatchObject({code:"NEW_INBOUND_REVIEW_REQUIRED"});
+  await decideOutbound(db,human,{id:draft.outbound_id,version:row!.version,decision:'approve',reviewedInbound:true});
   let sends=0;
   const sendEnv={...base,EMAIL:{async send() {sends++;throw new Error('Synthetic transport error');}} as SendEmail};
   await dispatchOne(sendEnv,'ten_a',draft.outbound_id);
@@ -284,4 +303,127 @@ it('cancels the oversized source and skips D1 writes when the archive write fail
     headers:new Headers(),setReject(reason){throw new Error(reason);}},broken,tick().ctx)).rejects.toThrow('Synthetic R2 failure');
   await vi.waitFor(()=>expect(canceled).toBe(true));
   expect(await db.prepare("SELECT count(*) AS n FROM messages WHERE tenant_id='ten_a'").first('n')).toBe(0);
+});
+
+it.each(['.',', valid for 10m'])('isolates OTP before archiving when the code ends with %s',async suffix=>{
+  await receive('Subject: Sign in\n\nYour verification code is 481437'+suffix);
+  const row=await db.prepare("SELECT raw_key,body_text FROM messages WHERE tenant_id='ten_a'").first<{raw_key:string;body_text:string}>();
+  expect(row?.raw_key).toMatch(/^ephemeral\/ten_a\//);
+  expect(row?.body_text).not.toContain('481437');
+  expect(await base.MAIL.head(row!.raw_key)).not.toBeNull();
+  await base.MAIL.delete(row!.raw_key);
+});
+
+it('checks reply guards and leaves no audit or delivery on zero-row batches',async()=>{
+  await receive(contact);
+  await db.prepare("INSERT INTO webhooks(id,tenant_id,url,events,created_at) VALUES ('wh_guard','ten_a','https://hook.customer.example','[\"approval.requested\"]',0)").run();
+  const thread=(await db.prepare("SELECT id FROM threads WHERE tenant_id='ten_a'").first<string>('id'))!;
+  const lease=await claim(db,p,thread,300) as {fence:number;version:number};
+  const input={thread_id:thread,fence:lease.fence,based_on_version:lease.version,idempotency_key:'guards',body_text:'Thanks'};
+  const audit=await db.prepare("SELECT count(*) n FROM audit_log WHERE tenant_id='ten_a'").first('n');
+  for (const [principal,payload,code] of [
+    [p,{...input,based_on_version:lease.version-1},'STALE_CONTEXT'],
+    [{...p,sendsPerHour:0},input,'RATE_LIMITED'],
+    [p,{...input,body_text:'界'.repeat(11000)},'BODY_TOO_LARGE'],
+  ] as const) await expect(submitReply(db,principal,payload)).rejects.toMatchObject({code});
+  expect(await db.prepare("SELECT count(*) n FROM audit_log WHERE tenant_id='ten_a'").first('n')).toBe(audit);
+  expect(await db.prepare("SELECT count(*) n FROM deliveries WHERE tenant_id='ten_a'").first('n')).toBe(0);
+  expect(await db.prepare("SELECT count(*) n FROM outbound WHERE tenant_id='ten_a'").first('n')).toBe(0);
+  expect(await db.prepare("SELECT state FROM threads WHERE tenant_id='ten_a'").first('state')).toBe('claimed');
+  await submitReply(db,p,input);
+  await expect(submitReply(db,p,{...input,body_text:'Changed'})).rejects.toMatchObject({code:'IDEMPOTENCY_MISMATCH'});
+});
+
+it('checks both subject and full outbound body for code-like text',()=>{
+  expect(holdReasons('Re: Verification code 418237.','Thanks',false,false,false)).toContain('CODE_LIKE');
+  expect(holdReasons('One-time reminder','x'.repeat(2400)+' Verification code 481437, valid for 10m',false,false,false)).toContain('CODE_LIKE');
+  expect(holdReasons('Verification code','Total $481437.25',false,false,false)).not.toContain('CODE_LIKE');
+});
+
+it.each([
+  ['DMARC failure',new Headers({'Authentication-Results':'mx.customer.example; dmarc=fail'}),contact,'spoof_suspect'],
+  ['Reply-To mismatch',new Headers(), 'Reply-To: stranger@other.example\n'+contact,'reply_to_mismatch'],
+  ['Unicode Tag',new Headers(),contact.replace('Visible request','Visible request '+String.fromCodePoint(0xe0061)),'suspected_injection'],
+  ['Automated sender',new Headers({'Auto-Submitted':'auto-replied'}),contact,'automated_sender'],
+] as const)('routes %s into its reply policy guard',async (_name,headers,wire,flag)=>{
+  await receive(wire,'sales@shop-a.example',headers);
+  const saved=(await db.prepare("SELECT entities,thread_id FROM messages WHERE tenant_id='ten_a'").first<{entities:string;thread_id:string}>())!;
+  expect(JSON.parse(saved.entities).flags).toContain(flag);
+  if (flag==='automated_sender') {
+    // An operator can reopen an ignored thread for a reply.
+    await db.prepare("UPDATE threads SET state='triaged' WHERE tenant_id='ten_a' AND id=?").bind(saved.thread_id).run();
+  }
+  const lease=await claim(db,p,saved.thread_id,300) as {fence:number;version:number};
+  const draft=await submitReply(db,p,{thread_id:saved.thread_id,fence:lease.fence,based_on_version:lease.version,
+    idempotency_key:'policy',body_text:'Thanks'});
+  expect(draft.reasons).toContain(flag==='automated_sender'?'AUTOMATED_SENDER':'TAINTED');
+});
+
+it('rejects the configured login sender before reading an archived message',async()=>{
+  const result=await receive(contact,'sales@shop-a.example',new Headers({From:'"Sign in" <'+base.LOGIN_FROM+'>'}));
+  expect(result).toEqual(['mailbox unavailable']);
+  expect(await db.prepare("SELECT count(*) n FROM messages WHERE tenant_id='ten_a'").first('n')).toBe(0);
+});
+
+it('keeps paid plans through the grace window and preserves self hosting',()=>{
+  const end=1_000_000;
+  const plan={plan:'pro',plan_status:'past_due',current_period_end:end} as const;
+  expect(effectivePlan(plan,end+7*86400-1)).toBe('pro');
+  expect(effectivePlan(plan,end+7*86400)).toBe('free');
+  expect(effectivePlan({...plan,plan_status:'canceled'},end)).toBe('free');
+  expect(effectivePlan({...plan,plan:'self_hosted',plan_status:'canceled'},end)).toBe('self_hosted');
+});
+
+it('keeps wildcard webhook fanout tenant-scoped for every event path',async()=>{
+  vi.stubGlobal('fetch',async()=>new Response(null,{status:204}));
+  try {
+    for (const [tenant,hook] of [['ten_a','wh_a'],['ten_b','wh_b']]) {
+      await db.prepare(`INSERT INTO webhooks(id,tenant_id,url,events,created_at) VALUES (?,?,'https://hook.customer.example',
+        '["thread.ready","approval.requested","otp.received"]',0)`).bind(hook,tenant).run();
+    }
+    const [headers,body]=contact.split("\n\n");
+    const multipart=headers.replace(/Content-Type:.*/, "Content-Type: multipart/mixed; boundary=sample")+
+      "\n\n--sample\nContent-Type: text/html\n\n"+body+
+      "\n--sample\nContent-Type: text/plain\nContent-Disposition: attachment; filename=sample.txt\n\nAttachment\n--sample--";
+    await receive(multipart);
+    await receive('Subject: Sign in\n\nYour verification code is 481437.');
+    const thread=(await db.prepare("SELECT id FROM threads WHERE tenant_id='ten_a' AND state='triaged'").first<string>('id'))!;
+    await claim(db,p,thread,300);
+    await db.prepare("UPDATE threads SET lease_until=0 WHERE tenant_id='ten_a' AND id=?").bind(thread).run();
+    await cron(base);
+    const lease=await claim(db,p,thread,300) as {fence:number;version:number};
+    const draft=await submitReply(db,p,{thread_id:thread,fence:lease.fence,based_on_version:lease.version,idempotency_key:'fanout',body_text:'Thanks'});
+    await decideOutbound(db,{tenantId:'ten_a',userId:'usr_a'},{id:draft.outbound_id,version:0,decision:'reject',note:'Reviewed'});
+    const {results}=await db.prepare("SELECT tenant_id,webhook_id,payload FROM deliveries").all<{tenant_id:string;webhook_id:string;payload:string}>();
+    expect(results).toHaveLength(5);
+    expect(results.every(row=>row.tenant_id==='ten_a' && row.webhook_id==='wh_a')).toBe(true);
+    const events=results.map(row=>JSON.parse(row.payload));
+    expect(events).toEqual(expect.arrayContaining([
+      expect.objectContaining({type:'thread.ready',cause:'inbound',flags:expect.arrayContaining(['first_contact','has_attachment','suspected_injection'])}),
+      expect.objectContaining({type:'thread.ready',cause:'lease_expired'}),
+      expect.objectContaining({type:'thread.ready',cause:'rejected'}),
+      expect.objectContaining({type:'otp.received',to_addr:'sales@shop-a.example'}),
+      expect.objectContaining({type:'approval.requested',console_url:'https://'+base.APP_HOST+'/t/shop-a/console/queue?open='+draft.outbound_id}),
+    ]));
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it.each([false,true])('uses actual new inbound after approval to resolve an unknown send (%s)',async newInbound=>{
+  await receive(contact);
+  const thread=(await db.prepare("SELECT id FROM threads WHERE tenant_id='ten_a'").first<string>('id'))!;
+  const lease=await claim(db,p,thread,300) as {fence:number;version:number};
+  const draft=await submitReply(db,p,{thread_id:thread,fence:lease.fence,based_on_version:lease.version,idempotency_key:'confirm',body_text:'Thanks'});
+  const human={tenantId:'ten_a',userId:'usr_a'};
+  await decideOutbound(db,human,{id:draft.outbound_id,version:0,decision:'approve'});
+  const uncertain={...base,EMAIL:{async send(){throw new Error('Synthetic failure');}} as SendEmail};
+  await dispatchOne(uncertain,'ten_a',draft.outbound_id);
+  const version=async()=> (await db.prepare("SELECT version FROM outbound WHERE tenant_id='ten_a' AND id=?").bind(draft.outbound_id).first<number>('version'))!;
+  await decideOutbound(db,human,{id:draft.outbound_id,version:await version(),decision:'retry',confirmedUnsent:true});
+  await dispatchOne(uncertain,'ten_a',draft.outbound_id);
+  if (newInbound) {
+    await receive(contact.replace('msg-one','same-second-second-message'));
+    await db.prepare("UPDATE messages SET received_at=0 WHERE tenant_id='ten_a' AND thread_id=?").bind(thread).run();
+  }
+  await decideOutbound(db,human,{id:draft.outbound_id,version:await version(),decision:'confirm_sent'});
+  expect(await db.prepare("SELECT state FROM threads WHERE tenant_id='ten_a' AND id=?").bind(thread).first('state')).toBe(newInbound?'triaged':'waiting_reply');
 });

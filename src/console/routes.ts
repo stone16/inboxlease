@@ -88,7 +88,7 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
       }
       const result=await decideOutbound(env.DB,{tenantId:member.tenant_id,userId:member.user_id},{
         id:form.get('id') ?? '',version,decision,body:action==='edit' ? form.get('body') ?? '' : undefined,
-        note:form.get('note')?.slice(0,500),confirmedUnsent:form.get('unsent')==='yes',
+        note:form.get('note')?.slice(0,500),confirmedUnsent:form.get('unsent')==='yes',reviewedInbound:form.get('reviewed')==='yes',
       });
       if (result.status==='queued') ctx.waitUntil(dispatchOne(env,member.tenant_id,result.outbound_id));
       notify(member.tenant_id);

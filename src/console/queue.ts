@@ -54,7 +54,9 @@ export async function queue(env:Env,m:Member,url:URL,csrf:string) {
     <label><input type="checkbox" name="unsent" value="yes"> I verified no send occurred</label>
     <button name="decision" value="retry" accesskey="d">Retry confirmed unsent</button>
     <button name="decision" value="void" accesskey="v">Void</button>` : html`
+    ${(JSON.parse(String(selected.policy_reasons)) as string[]).includes('NEW_INBOUND') ? html`
+    <p class="risk"><label><input type="checkbox" name="reviewed" value="yes" required> I reviewed the new inbound message</label></p>` : ''}
     <button name="decision" value="approve" accesskey="a">Approve</button>
     <button name="decision" value="edit" accesskey="e">Edit &amp; Approve</button>
-    <button name="decision" value="reject" accesskey="r">Reject</button>`}</form></section>` : ''}</div>`;
+    <button name="decision" value="reject" accesskey="r" formnovalidate>Reject</button>`}</form></section>` : ''}</div>`;
 }

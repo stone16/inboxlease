@@ -13,6 +13,6 @@ export function holdReasons(subject: string, body: string, firstContact: boolean
   if (firstContact) reasons.push('FIRST_CONTACT');
   if (tainted) reasons.push('TAINTED');
   if (automated) reasons.push('AUTOMATED_SENDER');
-  if (detectOtp(subject + '\n' + body)) reasons.push('CODE_LIKE');
+  if (detectOtp(subject + '\n' + body, Infinity)) reasons.push('CODE_LIKE');
   return reasons;
 }
