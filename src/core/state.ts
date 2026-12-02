@@ -274,3 +274,32 @@ export async function decideOutbound(db:D1Database, human:{tenantId:string;userI
   if (!result.meta.changes) throw new ToolError('STALE_CONTEXT');
   return {outbound_id:input.id,status:next};
 }
+
+
+export async function manageThread(db:D1Database,human:{tenantId:string;userId:string},input:{
+  id:string;version:number;action:'force_release'|'close';reason:string;
+}) {
+  if (!input.reason.trim()) throw new ToolError('REASON_REQUIRED');
+  const row=await db.prepare(`SELECT domain_id FROM threads WHERE tenant_id=? AND id=?`)
+    .bind(human.tenantId,input.id).first<{domain_id:string}>();
+  if (!row) throw new ToolError('NOT_FOUND');
+  const audit=id('aud');
+  const actor='human:'+human.userId;
+  const tenant=human.tenantId;
+  const [receipt]=await db.batch([
+    db.prepare(`INSERT INTO audit_log(id,tenant_id,at,actor,action,domain_id,thread_id,detail)
+      SELECT ?1,t.tenant_id,unixepoch(),?2,'thread.'||?3,t.domain_id,t.id,json_object('reason',?4)
+      FROM threads t WHERE t.tenant_id=?5 AND t.id=?6 AND t.version=?7 AND
+      ((?3='force_release' AND t.state='claimed') OR (?3='close' AND t.state NOT IN ('resolved','ignored')
+        AND NOT EXISTS (SELECT 1 FROM outbound o WHERE o.tenant_id=?5 AND o.thread_id=t.id
+          AND o.status IN ('held','queued','sending','unknown'))))`)
+      .bind(audit,actor,input.action,input.reason,tenant,input.id,input.version),
+    db.prepare(`UPDATE threads SET state=CASE WHEN ?1='close' THEN 'resolved'
+      WHEN last_outbound_at>=COALESCE(last_inbound_at,0) THEN 'waiting_reply' ELSE 'triaged' END,
+      lease_owner=NULL,lease_until=NULL,fence=fence+1,version=version+1,updated_at=unixepoch(),last_actor=?2
+      WHERE tenant_id=?3 AND id=?4 AND EXISTS(SELECT 1 FROM audit_log WHERE tenant_id=?3 AND id=?5)`)
+      .bind(input.action,actor,tenant,input.id,audit),
+    ready(db,tenant,row.domain_id,input.id,'released','audit_log',audit),
+  ]);
+  if (!receipt.meta.changes) throw new ToolError('STALE_CONTEXT');
+}

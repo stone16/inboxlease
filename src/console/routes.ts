@@ -1,0 +1,142 @@
+import { accessEmail,authMode,members,sessionIdentity } from '../auth/identity';
+import { consumeLink,inspectLink,logout,requestLink } from '../auth/magic';
+import { checkedForm,cookie,csrfCookie,randomToken,setCookie,tokenPattern } from '../auth/security';
+import { decideOutbound,manageThread } from '../core/state';
+import { dispatchOne } from '../engine/outbound/dispatch';
+import { ToolError,type Env } from '../shared/tenancy';
+import { agents,agentAction } from './agents';
+import { csrfField,html,page,redirect } from './html';
+import { queue } from './queue';
+import { message,threads } from './threads';
+
+const missing=()=>new Response('Not found',{status:404});
+export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,'waitUntil'>,notify:(tenantId:string)=>void) {
+  const url=new URL(request.url);
+  const path=url.pathname;
+  const route=/^(?:\/t\/([a-z0-9-]+))?\/console(?:\/(.*))?$/.exec(path);
+  const mode=authMode(env);
+  const magic=mode==='magic_link';
+  if (!route && path!=='/' && !path.startsWith('/auth/')) return missing();
+  if (!magic && mode!=='access') return new Response('Unavailable',{status:503});
+  if (path.startsWith('/auth/') && !magic) return missing();
+  if (magic && !env.SESSION_PEPPER) return new Response('Unavailable',{status:503});
+  if (request.method!=='GET' && request.method!=='POST') return missing();
+  const existing=cookie(request,csrfCookie);
+  const csrf=existing && tokenPattern.test(existing) ? existing : randomToken();
+  const form=request.method==='POST' ? await checkedForm(request,env) : null;
+  if (request.method==='POST' && !form) return new Response('Forbidden',{status:403});
+  const show=async (...args:Parameters<typeof page>)=>{
+    const response=await page(...args);
+    if (existing!==csrf) response.headers.append('Set-Cookie',setCookie(csrfCookie,csrf,3600));
+    return response;
+  };
+  if (path==='/auth/login') {
+    if (form) {
+      await requestLink(env,ctx,form.get('email') ?? '',request.headers.get('CF-Connecting-IP') ?? '');
+      return show('Check your inbox',html`<p>If your address is eligible, you will receive a sign-in link.</p>`,csrf);
+    }
+    return show('Sign in',html`<form action="/auth/login" method="post">${csrfField(csrf)}
+      <label>Email <input name="email" type="email" required maxlength="254" autocomplete="email"></label><button>Send sign-in link</button></form>`,csrf);
+  }
+  if (path==='/auth/verify') {
+    const token=form ? form.get('token') ?? '' : url.searchParams.get('t') ?? '';
+    if (form) {
+      const session=await consumeLink(env,token);
+      if (!session) return missing();
+      const response=redirect('/');
+      response.headers.append('Set-Cookie',session);
+      response.headers.append('Set-Cookie',setCookie(csrfCookie,randomToken(),3600));
+      return response;
+    }
+    const email=await inspectLink(env.DB,token);
+    if (!email) return missing();
+    const [local,domain]=email.split('@');
+    return show('Confirm sign-in',html`<p>${local[0]}***@${domain}</p><form action="/auth/verify" method="post">
+      ${csrfField(csrf)}<input type="hidden" name="token" value="${token}"><button>Confirm sign-in</button></form>`,csrf);
+  }
+  if (path==='/auth/logout' && form) {
+    const response=redirect('/auth/login');
+    response.headers.append('Set-Cookie',await logout(request,env,form.get('all')==='yes'));
+    response.headers.append('Set-Cookie',setCookie(csrfCookie,'',0));
+    return response;
+  }
+  if (path.startsWith('/auth/')) return missing();
+  const email=magic ? (await sessionIdentity(request,env))?.email : await accessEmail(request,env);
+  if (!email) return magic && !form ? redirect('/auth/login') : missing();
+  const choices=await members(env.DB,email);
+  const slug=route?.[1];
+  if (!choices.length) return missing();
+  if ((!route || !slug) && choices.length>1) {
+    if (form || route?.[2]) return missing();
+    return show('Choose a tenant',html`<ul>${choices.map(choice=>html`<li><a href="/t/${choice.slug}/console/queue">${choice.slug}</a></li>`)}</ul>`,csrf);
+  }
+  const member=slug ? choices.find(choice=>choice.slug===slug) : choices[0];
+  if (!member) return missing();
+  const base='/t/'+member.slug+'/console';
+  const area=route?.[2] || 'queue';
+  const render=(title:string,body:Parameters<typeof page>[1])=>show(title,body,csrf,member,magic);
+  if (!route) return form ? missing() : redirect(base+'/queue');
+
+  try {
+    if (area==='queue' && form) {
+      const action=form.get('decision');
+      const decision=action==='edit' ? 'approve' : action;
+      const version=Number(form.get('version'));
+      if (!form.get('version') || !Number.isSafeInteger(version) || version<0 ||
+          (decision!=='approve' && decision!=='reject' && decision!=='confirm_sent' && decision!=='retry' && decision!=='void')) {
+        throw new ToolError('INVALID_DECISION');
+      }
+      const result=await decideOutbound(env.DB,{tenantId:member.tenant_id,userId:member.user_id},{
+        id:form.get('id') ?? '',version,decision,body:action==='edit' ? form.get('body') ?? '' : undefined,
+        note:form.get('note')?.slice(0,500),confirmedUnsent:form.get('unsent')==='yes',
+      });
+      if (result.status==='queued') ctx.waitUntil(dispatchOne(env,member.tenant_id,result.outbound_id));
+      notify(member.tenant_id);
+      return redirect(base+'/queue');
+    }
+    if (area==='agents') {
+      if (member.role!=='owner') return new Response('Forbidden',{status:403});
+      if (form) {
+        const token=await agentAction(env,member,form);
+        return token ? render('Agent access',await agents(env,member,csrf,token)) : redirect(base+'/agents');
+      }
+      return render('Agent access',await agents(env,member,csrf));
+    }
+    const thread=/^threads(?:\/([a-zA-Z0-9_-]+))?$/.exec(area);
+    if (thread && form && thread[1]) {
+      const action=form.get("action");
+      const version=Number(form.get("version"));
+      if ((action!=="force_release" && action!=="close") || !form.get("version") || !Number.isSafeInteger(version) || version<0) {
+        throw new ToolError("INVALID_DECISION");
+      }
+      await manageThread(env.DB,{tenantId:member.tenant_id,userId:member.user_id},
+        {id:thread[1],action,version,reason:form.get("reason")?.slice(0,500) ?? ""});
+      notify(member.tenant_id);
+      return redirect(base+"/threads/"+thread[1]);
+    }
+    if (form) return missing();
+    if (area==='queue') return render('Approval queue',await queue(env,member,url,csrf));
+    if (thread) {
+      const result=await threads(env.DB,member.tenant_id,base,url,csrf,thread[1]);
+      return result ? render('Threads and audit',result) : missing();
+    }
+    const msg=/^messages\/([a-zA-Z0-9_-]+)(\/raw)?$/.exec(area);
+    if (msg) {
+      const result=await message(env,member.tenant_id,base,msg[1],!!msg[2]);
+      return !result ? missing() : result instanceof Response ? result : render('Message',result);
+    }
+    if (area==='domains') {
+      if (member.role!=='owner') return new Response('Forbidden',{status:403});
+      const {results}=await env.DB.prepare(`SELECT name,status,auto_send FROM domains WHERE tenant_id=? ORDER BY name LIMIT 100`)
+        .bind(member.tenant_id).all<{name:string;status:string;auto_send:number}>();
+      return render('Domains',html`<table><thead><tr><th>Domain</th><th>Status</th><th>Auto-send</th></tr></thead>
+        <tbody>${results.map(row=>html`<tr><td>${row.name}</td><td>${row.status}</td><td>${row.auto_send?'On':'Off'}</td></tr>`)}</tbody></table>
+        <p>Configure one SPF record, DKIM and DMARC. Use SPF <code>-all</code> for receive-only domains.</p>`);
+    }
+  } catch (error) {
+    if (!(error instanceof ToolError)) throw error;
+    if (error.code==='NOT_FOUND') return missing();
+    return new Response(error.code,{status:error.code==='STALE_CONTEXT'?409:400});
+  }
+  return missing();
+}

@@ -1,14 +1,26 @@
 import { cron } from './engine/cron';
+import { deliverDue } from './engine/events/deliver';
 import { inbound } from './engine/inbound/handler';
 import { mcp } from './engine/mcp/server';
+import { control } from './console/routes';
+import { harden } from './auth/security';
 import type { Env } from './shared/tenancy';
 
 export default {
-  fetch(request,env,ctx) {
+  async fetch(request,env,ctx) {
     const url=new URL(request.url);
-    if (url.hostname!==env.API_HOST || url.pathname!=='/mcp' || request.method!=='POST') return new Response(null,{status:404});
-    if (!env.WEBHOOK_MASTER_KEY) return new Response(null,{status:503});
-    return mcp(request,env,ctx);
+    const host=request.headers.get('Host') ?? url.host;
+    if (host!==url.host || !env.API_HOST || !env.APP_HOST || env.API_HOST===env.APP_HOST) return new Response(null,{status:404});
+    if (host===env.API_HOST) {
+      if (url.pathname==='/healthz' && request.method==='GET') return new Response('ok');
+      if (url.pathname!=='/mcp' || request.method!=='POST') return new Response(null,{status:404});
+      if (!env.WEBHOOK_MASTER_KEY) return new Response(null,{status:503});
+      return mcp(request,env,ctx);
+    }
+    if (host!==env.APP_HOST) return new Response(null,{status:404});
+    if (!env.WEBHOOK_MASTER_KEY) return harden(new Response(null,{status:503}));
+    try { return harden(await control(request,env,ctx,tenantId=>ctx.waitUntil(deliverDue(env,tenantId)))); }
+    catch { return harden(new Response('Request failed',{status:500})); }
   },
   email: inbound,
   scheduled(_event,env,ctx) { ctx.waitUntil(cron(env)); },

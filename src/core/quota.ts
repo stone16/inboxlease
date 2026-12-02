@@ -8,12 +8,16 @@ export async function tenantLimits(db: D1Database, tenantId: string) {
     unixepoch('now','start of day') AS day, unixepoch('now','start of month') AS month FROM tenants WHERE id=?`)
     .bind(tenantId).first<BillingPlan & {now: number; day: number; month: number}>();
   if (!row) throw new Error('Unknown tenant');
-  return { ...plans[effectivePlan(row, row.now)], day: row.day, month: row.month };
+  const plan=effectivePlan(row,row.now);
+  return { ...plans[plan], plan, day: row.day, month: row.month };
 }
 
 export class InboundThrottled extends Error {
-  constructor(public level: 'domain' | 'tenant') {
+  readonly level: 'domain' | 'tenant';
+
+  constructor(level: 'domain' | 'tenant') {
     super('Inbound rate limit');
+    this.level = level;
   }
 }
 
@@ -50,9 +54,15 @@ export async function activateDomain(db:D1Database,tenantId:string,id:string,nam
   const {domains}=await tenantLimits(db,tenantId);
   const {meta}=await db.prepare(`INSERT INTO domains (id,tenant_id,name,status,reply_sla_minutes,created_at,updated_at)
     SELECT ?1,?2,?3,'active',?4,unixepoch(),unixepoch()
-    WHERE (?5 IS NULL OR (SELECT count(*) FROM domains WHERE tenant_id=?2 AND status='active')<?5)`)
+    WHERE (?5 IS NULL OR (SELECT count(*) FROM domains WHERE tenant_id=?2 AND status='active')<?5)
+    AND NOT EXISTS(SELECT 1 FROM users WHERE substr(email,instr(email,'@')+1)=?3)`)
     .bind(id,tenantId,name,sla,domains).run();
-  if (!meta.changes) throw new ToolError('QUOTA_EXCEEDED',{metric:'domains'});
+  if (!meta.changes) {
+    if (await db.prepare("SELECT 1 FROM users WHERE substr(email,instr(email,'@')+1)=? LIMIT 1").bind(name).first()) {
+      throw new ToolError("HOSTED_LOGIN_EMAIL");
+    }
+    throw new ToolError('QUOTA_EXCEEDED',{metric:'domains'});
+  }
 }
 
 export async function insertToken(db:D1Database,tenantId:string,token:{

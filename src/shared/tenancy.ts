@@ -13,6 +13,11 @@ export interface Env {
   APP_HOST: string;
   LOGIN_FROM: string;
   WEBHOOK_MASTER_KEY: string;
+  AUTH_MODE?: string;
+  CONSOLE_AUTH?: string;
+  SESSION_PEPPER?: string;
+  POLICY_AUD?: string;
+  TEAM_DOMAIN?: string;
   MAX_GLOBAL_SENDS_PER_DAY?: string;
 }
 
@@ -21,7 +26,14 @@ export function domainIds(principal: Principal, action: string) {
 }
 
 export class ToolError extends Error {
-  constructor(public code: string, public details: Record<string, unknown> = {}, public retryable = false) {
+  readonly code: string;
+  readonly details: Record<string, unknown>;
+  readonly retryable: boolean;
+
+  constructor(code: string, details: Record<string, unknown> = {}, retryable = false) {
     super(code);
+    this.code = code;
+    this.details = details;
+    this.retryable = retryable;
   }
 }

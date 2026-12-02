@@ -16,7 +16,7 @@
   "vars": {
     "API_HOST": "api.mail-gw.example.net",
     "APP_HOST": "app.mail-gw.example.net",
-    "CONSOLE_AUTH": "magic_link",
+    "AUTH_MODE": "magic_link",
     "TEAM_DOMAIN": "",
     "POLICY_AUD": "",
     "LOGIN_FROM": "login@mail-gw.example.net",

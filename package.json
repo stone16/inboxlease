@@ -6,7 +6,8 @@
   },
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "admin": "node --disable-warning=ExperimentalWarning scripts/run.mjs"
   },
   "license": "Apache-2.0",
   "type": "module",

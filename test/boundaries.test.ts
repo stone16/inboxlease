@@ -17,6 +17,7 @@ it('freezes statement-level tenancy exemptions',()=>{
   const exemptions=files.flatMap(file=>[...sources["../src/"+file].matchAll(/\/\* tenancy: ([a-z-]+) \*\//g)]
     .map(match=>file+':'+match[1])).sort();
   expect(exemptions).toEqual([
+    'auth/identity.ts:login-domain',
     'engine/cron.ts:cron-global','engine/cron.ts:cron-global','engine/cron.ts:cron-global','engine/cron.ts:cron-global',
     'engine/events/deliver.ts:cron-global','engine/inbound/handler.ts:inbound-resolve','engine/mcp/server.ts:auth-token',
   ]);

@@ -3,9 +3,13 @@
 | Path | Responsibility |
 | --- | --- |
 | migrations/ | D1 schema |
+| src/auth/ | Magic Link, Access and form security |
+| src/console/ | Server-rendered console and approval routes |
 | src/core/ | Thread transitions, leases, policy and quotas |
 | src/engine/ | Email, MCP, outbound dispatch, webhooks and scheduled work |
 | src/shared/ | Input safety and tenancy |
+| scripts/ | Admin CLI via Wrangler |
+| docs/ | Read deployment steps before changing a Cloudflare environment |
 | test/ | Local workerd verification |
 
 ## Data-plane rules
@@ -21,4 +25,4 @@
 - Require human approval for outbound mail. Never retry an ambiguous provider result automatically.
 - Use synthetic email and reserved domains in examples and tests.
 
-Run `npm run typecheck` and `npm test` locally.
+Run `npm run typecheck` and `npm test` locally. Use `npm run admin -- <command>` for local administration. See [deployment](docs/deploy.md) before passing `--remote`.

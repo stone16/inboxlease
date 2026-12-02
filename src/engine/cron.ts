@@ -25,5 +25,9 @@ export async function cron(env: Env) {
       db.prepare(`DELETE FROM otp_codes WHERE tenant_id=? AND domain_id=? AND id=?`).bind(row.tenant_id,row.domain_id,row.id),
     ]);
   }
+  await db.batch([
+    db.prepare("DELETE FROM sessions WHERE id IN (SELECT id FROM sessions WHERE expires_at<=unixepoch() ORDER BY expires_at LIMIT 200)"),
+    db.prepare("DELETE FROM login_tokens WHERE id IN (SELECT id FROM login_tokens WHERE created_at<unixepoch()-86400 ORDER BY created_at LIMIT 200)"),
+  ]);
   await deliverDue(env);
 }

@@ -1,0 +1,265 @@
+import { env } from 'cloudflare:workers';
+import { applyD1Migrations } from 'cloudflare:test';
+import { beforeEach,expect,it,vi } from 'vitest';
+import { exportJWK,generateKeyPair,SignJWT } from 'jose';
+import worker from '../src/index';
+import { activateDomain } from '../src/core/quota';
+import { addMember } from '../scripts/member';
+import { id,sha256 } from '../src/shared/safety';
+import type { Env } from '../src/shared/tenancy';
+
+const bindings=env as unknown as Env & {MIGRATIONS:Parameters<typeof applyD1Migrations>[1]};
+const db=bindings.DB;
+const domA='dom_'+'A'.repeat(26);
+const domB='dom_'+'B'.repeat(26);
+const owner='owner@customer.example';
+const hosted='owner@shop-a.example';
+const archive='raw/in/ten_a/'+domA+'/sample.eml';
+const app='https://app.mail-gw.example.net';
+const sends:{text:string;to:string;subject?:string}[]=[];
+const base:Env={DB:db,MAIL:bindings.MAIL,API_HOST:'api.mail-gw.example.net',APP_HOST:'app.mail-gw.example.net',
+  LOGIN_FROM:'login@mail-gw.example.net',SESSION_PEPPER:'synthetic',WEBHOOK_MASTER_KEY:'synthetic',
+  EMAIL:{async send(input:{text:string;to:string}) {sends.push(input);return {messageId:'<receipt@customer.example>'};}} as SendEmail};
+
+beforeEach(async()=>{
+  sends.length=0;
+  await applyD1Migrations(db,bindings.MIGRATIONS);
+  for (const table of ['deliveries','webhooks','otp_codes','audit_log','outbound','messages','threads','tokens','domains','memberships','sessions','users','login_tokens','tenants']) {
+    await db.prepare('DELETE FROM '+table).run();
+  }
+  await db.batch([
+    db.prepare("INSERT INTO tenants(id,slug,plan,created_at) VALUES ('ten_a','shop-a','self_hosted',0),('ten_b','shop-b','self_hosted',0)"),
+    db.prepare("INSERT INTO domains(id,tenant_id,name,status,created_at,updated_at) VALUES (?,'ten_a','shop-a.example','active',0,0), (?,'ten_b','shop-b.example','active',0,0)").bind(domA,domB),
+    db.prepare("INSERT INTO users(id,email,created_at) VALUES ('usr_a',?,0),('usr_bad',?,0)").bind(owner,hosted),
+    db.prepare("INSERT INTO memberships(tenant_id,user_id,role,created_at) VALUES ('ten_a','usr_a','owner',0),('ten_a','usr_bad','approver',0)"),
+    db.prepare(`INSERT INTO threads(id,tenant_id,domain_id,our_addr,counterparty,subject,state,last_actor,created_at,updated_at)
+      VALUES ('thr_a','ten_a',?,'sales@shop-a.example','buyer@customer.example','Quote 42','needs_approval','agent:worker',0,0),
+        ('thr_b','ten_b',?,'sales@shop-b.example','buyer@customer.example','Other tenant','triaged','system',0,0)`).bind(domA,domB),
+    db.prepare(`INSERT INTO messages(id,tenant_id,domain_id,thread_id,from_addr,to_addrs,subject,received_at,raw_key,raw_sha256,size_bytes,body_text,parse_status)
+      VALUES ('msg_a','ten_a',?,'thr_a','buyer@customer.example','[]',?,0,?,'hash-a',3,?,'ok'),
+        ('msg_b','ten_b',?,'thr_b','buyer@customer.example','[]','Private',0,'unused','hash-b',3,'Private body','ok')`)
+      .bind(domA,"报价' test",archive,'<img src=x> Clean body',domB),
+    db.prepare("INSERT INTO audit_log(id,tenant_id,at,actor,action,domain_id,thread_id) VALUES ('aud_a','ten_a',0,'agent:worker','outbound.submit',?,'thr_a')").bind(domA),
+  ]);
+  await base.MAIL.put(archive,'eml');
+});
+
+async function hit(path:string,init:RequestInit={},config:Env=base) {
+  const pending:Promise<unknown>[]=[];
+  const ctx={waitUntil(p:Promise<unknown>){pending.push(p);}};
+  const request=new Request(new URL(path,app),init) as Parameters<typeof worker.fetch>[0];
+  const response=await worker.fetch(request,config,ctx as ExecutionContext);
+  await Promise.all(pending);
+  return response;
+}
+
+class Browser {
+  readonly jar=new Map<string,string>();
+  constructor(readonly config=base) {}
+  async hit(path:string,fields?:Record<string,string|string[]>,overrides:Record<string,string>={}) {
+    const headers=new Headers({'Cookie':[...this.jar].map(([k,v])=>k+'='+v).join('; '),...overrides});
+    const form=new URLSearchParams();
+    if (fields) {
+      if (!headers.has('Origin')) headers.set('Origin',app);
+      if (!headers.has('Sec-Fetch-Site')) headers.set('Sec-Fetch-Site','same-origin');
+      form.set('csrf',this.jar.get('__Host-il_csrf') ?? '');
+      for(const [name,value] of Object.entries(fields)) for(const item of [value].flat()) form.append(name,item);
+    }
+    const response=await hit(path,{headers,method:fields?'POST':'GET',body:fields?form:undefined},this.config);
+    for (const cookie of response.headers.getSetCookie()) {
+      const entry=cookie.split(';')[0];
+      const [key,value]=entry.split('=');
+      this.jar.set(key,value);
+    }
+    return response;
+  }
+  async login() {
+    await this.hit('/auth/login');
+    await this.hit('/auth/login',{email:owner},{'CF-Connecting-IP':'192.0.2.1'});
+    const token=new URL(sends.at(-1)!.text.split(' ').at(-1)!).searchParams.get('t')!;
+    expect((await this.hit('/auth/verify?t='+token)).status).toBe(200);
+    expect((await this.hit('/auth/verify',{token})).status).toBe(303);
+    return token;
+  }
+}
+
+it('isolates hosts and sends strict headers on success and failure',async()=>{
+  expect((await hit('https://api.mail-gw.example.net/healthz')).status).toBe(200);
+  for (const path of ['https://api.mail-gw.example.net/console','https://api.mail-gw.example.net/auth/login',
+    'https://wrong.example/healthz','/mcp']) expect((await hit(path,{method:path==='/mcp'?'POST':'GET'})).status).toBe(404);
+  expect((await hit('/auth/login',{headers:{Host:'wrong.example'}})).status).toBe(404);
+  const page=await hit('/auth/login');
+  expect(page.headers.get('Cache-Control')).toBe('no-store, private');
+  expect(page.headers.get('X-Frame-Options')).toBe('DENY');
+  expect(page.headers.get('X-Content-Type-Options')).toBe('nosniff');
+  expect(page.headers.get('Content-Security-Policy')).toContain("default-src 'none'");
+  expect(await page.text()).not.toContain('<script');
+});
+
+it('enforces whitelist, hosted-email exclusion, expiry, single use and logout',async()=>{
+  const browser=new Browser();
+  await browser.hit('/auth/login');
+  for (const email of [hosted,'stranger@customer.example']) {
+    expect(await (await browser.hit('/auth/login',{email},{'CF-Connecting-IP':'192.0.2.1'})).text()).toContain('Check your inbox');
+  }
+  expect(sends).toHaveLength(0);
+  await expect(addMember(db,'ten_a','new@shop-a.example','approver')).rejects.toThrow('Active hosted domains');
+  expect(await db.prepare("SELECT count(*) n FROM users WHERE email='new@shop-a.example'").first('n')).toBe(0);
+  await expect(activateDomain(db,'ten_a',id('dom'),'customer.example',null)).rejects.toMatchObject({code:'HOSTED_LOGIN_EMAIL'});
+  const token=await browser.login();
+  expect(sends[0].to).toBe(owner);
+  const session=browser.jar.get('__Host-il_s')!;
+  expect(await db.prepare('SELECT id FROM sessions').first('id')).toBe(await sha256(session));
+  expect((await browser.hit('/auth/verify',{token})).status).toBe(404);
+  expect((await browser.hit('/console/queue')).status).toBe(200);
+  expect((await browser.hit('/auth/logout',{})).status).toBe(303);
+  expect((await browser.hit('/console/queue')).status).toBe(303);
+  await browser.hit('/auth/login');
+  await browser.hit('/auth/login',{email:owner},{'CF-Connecting-IP':'192.0.2.1'});
+  const expired=new URL(sends.at(-1)!.text.split(' ').at(-1)!).searchParams.get('t')!;
+  await db.prepare('UPDATE login_tokens SET expires_at=unixepoch()-1 WHERE id=?').bind(await sha256(expired)).run();
+  expect((await browser.hit('/auth/verify?t='+expired)).status).toBe(404);
+  expect((await browser.hit('/auth/verify',{token:expired})).status).toBe(404);
+});
+
+it('rejects missing origin, cross-site metadata and invalid CSRF tokens',async()=>{
+  const browser=new Browser();
+  await browser.hit('/auth/login');
+  const csrf=browser.jar.get('__Host-il_csrf')!;
+  const cookie='__Host-il_csrf='+csrf;
+  const body=new URLSearchParams({email:owner,csrf});
+  const originMissing=await hit('/auth/login',{method:'POST',headers:{Cookie:cookie,'Sec-Fetch-Site':'same-origin'},body});
+  expect(originMissing.status).toBe(403);
+  expect(originMissing.headers.get('Cache-Control')).toBe('no-store, private');
+  expect((await browser.hit('/auth/login',{email:owner},{'Sec-Fetch-Site':'cross-site'})).status).toBe(403);
+  expect((await hit('/auth/login',{method:'POST',headers:{Cookie:cookie,Origin:app,'Sec-Fetch-Site':'same-origin'},
+    body:new URLSearchParams({email:owner,csrf:'0'.repeat(64)})})).status).toBe(403);
+});
+
+it('validates Access RS256 audience, issuer and email before looking up membership',async()=>{
+  const pair=await generateKeyPair('RS256');
+  const publicKey=await exportJWK(pair.publicKey);
+  const issuer='https://team.access.example';
+  const config={...base,AUTH_MODE:'access',TEAM_DOMAIN:'team.access.example',POLICY_AUD:'inboxlease-audience'};
+  vi.stubGlobal('fetch',async(url:URL)=>{
+    expect(url.toString()).toBe(issuer+'/cdn-cgi/access/certs');
+    return Response.json({keys:[{...publicKey,alg:'RS256',kid:'test'}]});
+  });
+  try {
+    const signed=(payload:{email?:string},aud=config.POLICY_AUD,iss=issuer)=>new SignJWT(payload)
+      .setProtectedHeader({alg:'RS256',kid:'test'}).setIssuer(iss).setAudience(aud).setExpirationTime('5m').sign(pair.privateKey);
+    const access=async(jwt:string)=>hit('/console/queue',{headers:{'Cf-Access-Jwt-Assertion':jwt}},config);
+    expect((await access(await signed({email:owner}))).status).toBe(200);
+    for (const payload of [{},{email:hosted},{email:'stranger@customer.example'}]) {
+      expect((await access(await signed(payload))).status).toBe(404);
+    }
+    expect((await access(await signed({email:owner},'wrong'))).status).toBe(404);
+    expect((await access(await signed({email:owner},config.POLICY_AUD,'https://wrong.example'))).status).toBe(404);
+    const hs=await new SignJWT({email:owner}).setProtectedHeader({alg:'HS256'})
+      .setIssuer(issuer).setAudience(config.POLICY_AUD).setExpirationTime('5m').sign(new Uint8Array(32));
+    expect((await access(hs)).status).toBe(404);
+    expect((await hit('/auth/login',{},config)).status).toBe(404);
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('approves, edits, rejects and reconciles unknown sends through the queue',async()=>{
+  const browser=new Browser();
+  await browser.login();
+  const actions=[
+    ['held','approve','sent'],['held','edit','sent'],['held','reject','rejected'],
+    ['unknown','confirm_sent','sent'],['unknown','retry','sent'],['unknown','void','cancelled'],
+  ];
+  for (const [status,decision,expected] of actions) {
+    const out=id('out');
+    await db.prepare("UPDATE threads SET state='needs_approval' WHERE tenant_id='ten_a' AND id='thr_a'").run();
+    await db.prepare(`INSERT INTO outbound(id,tenant_id,domain_id,thread_id,created_by,idempotency_key,request_sha256,status,
+      from_addr,to_addr,subject,body_text,based_on_version,policy_reasons,created_at,updated_at)
+      VALUES (?1,'ten_a',?2,'thr_a','worker',?1,'hash',?3,'sales@shop-a.example','buyer@customer.example','Re: Quote','Original',0,'["TAINTED"]',0,0)`)
+      .bind(out,domA,status).run();
+    const html=await (await browser.hit('/console/queue?open='+out)).text();
+    expect(html).toContain('X-Gateway-Ref: '+out);
+    expect(html).toContain('TAINTED');
+    if (decision==='retry') expect((await browser.hit('/console/queue',{id:out,version:'0',decision})).status).toBe(400);
+    expect((await browser.hit('/console/queue',{id:out,version:'0',decision,body:'Edited',note:'Reviewed',unsent:'yes'})).status).toBe(303);
+    expect(await db.prepare("SELECT status FROM outbound WHERE tenant_id='ten_a' AND id=?").bind(out).first('status')).toBe(expected);
+    if (decision==='edit') expect(sends.at(-1)?.text).toBe('Edited');
+  }
+});
+
+it('searches threads and audit, escapes inbound text and scopes downloads',async()=>{
+  const browser=new Browser();
+  await browser.login();
+  const response=await browser.hit('/console/threads?q=Quote&agent=worker&domain=shop-a.example&state=needs_approval');
+  const screen=await response.text();
+  expect(screen).toContain('Quote 42');
+  expect(screen).toContain('outbound.submit');
+  expect(screen).not.toContain('Other tenant');
+  const detail=await (await browser.hit('/console/messages/msg_a')).text();
+  expect(detail).toContain('&lt;img src=x&gt; Clean body');
+  expect(detail).not.toContain('<img');
+  const download=await browser.hit('/console/messages/msg_a/raw');
+  expect(download.headers.get('Content-Disposition')).toContain("filename*=UTF-8''%E6%8A%A5%E4%BB%B7%27%20test.eml");
+  expect(new TextDecoder().decode(await download.arrayBuffer())).toBe('eml');
+  expect((await browser.hit('/console/messages/msg_b/raw')).status).toBe(404);
+  expect((await browser.hit('/t/shop-b/console/queue')).status).toBe(404);
+  await db.prepare("UPDATE messages SET raw_key='ephemeral/ten_a/sample.eml' WHERE tenant_id='ten_a' AND id='msg_a'").run();
+  expect((await browser.hit('/console/messages/msg_a/raw')).status).toBe(404);
+});
+
+it('issues and revokes scoped tokens, renders MCP configs and guards webhook registration',async()=>{
+  const browser=new Browser();
+  await browser.login();
+  const mixed=await browser.hit('/console/agents',{action:'issue',agent:'worker',domain:domA,scope:['otp','send']});
+  expect(mixed.status).toBe(400);
+  expect((await browser.hit('/console/agents',{action:'issue',agent:'worker',domain:domB,preset:'worker'})).status).toBe(404);
+  const issued=await browser.hit('/console/agents',{action:'issue',agent:'worker',domain:domA,preset:'worker'});
+  const result=await issued.text();
+  const token=result.match(/ilk_tok_[A-Z0-9]{26}_[a-f0-9]{64}/)?.[0];
+  expect(token).toBeDefined();
+  const row=await db.prepare("SELECT id,secret_sha256 FROM tokens WHERE tenant_id='ten_a'").first<{id:string;secret_sha256:string}>();
+  expect(row?.secret_sha256).toBe(await sha256(token!.split('_').at(-1)!));
+  const later=await (await browser.hit('/console/agents')).text();
+  expect(later).not.toContain(token);
+  for (const text of ['Claude','Cursor','Codex','https://api.mail-gw.example.net/mcp','Bearer YOUR_TOKEN']) expect(later).toContain(text);
+  expect((await browser.hit('/console/agents',{action:'revoke',id:row!.id})).status).toBe(303);
+  expect(await db.prepare("SELECT revoked_at FROM tokens WHERE tenant_id='ten_a'").first('revoked_at')).toBeGreaterThan(0);
+  const form={action:'register',domain:domA,event:'thread.ready'};
+  expect((await browser.hit('/console/agents',{...form,url:'https://127.1'})).status).toBe(400);
+  const registered=await browser.hit('/console/agents',{...form,url:'https://hooks.customer.example/inbox'});
+  expect(registered.status).toBe(200);
+  const signingSecret=(await registered.text()).match(/whsec_[A-Za-z0-9+/]+=/)?.[0];
+  expect(signingSecret).toBeDefined();
+  expect(await (await browser.hit('/console/agents')).text()).not.toContain(signingSecret);
+  const hook=await db.prepare("SELECT id FROM webhooks WHERE tenant_id='ten_a'").first<string>('id');
+  expect((await browser.hit('/console/agents',{action:'disable',id:hook!})).status).toBe(303);
+  expect(await db.prepare("SELECT active FROM webhooks WHERE tenant_id='ten_a'").first('active')).toBe(0);
+});
+
+
+it('checks live membership, owner-only actions and all-device session revocation',async()=>{
+  const first=new Browser();
+  const second=new Browser();
+  await first.login();
+  await second.login();
+  await db.prepare("UPDATE memberships SET role='approver' WHERE tenant_id='ten_a' AND user_id='usr_a'").run();
+  expect((await first.hit('/console/queue')).status).toBe(200);
+  expect((await first.hit('/console/agents')).status).toBe(403);
+  expect((await first.hit('/console/agents',{action:'issue',agent:'worker',domain:domA,preset:'worker'})).status).toBe(403);
+  expect((await first.hit('/auth/logout',{all:'yes'})).status).toBe(303);
+  expect((await second.hit('/console/queue')).headers.get('Location')).toBe('/auth/login');
+  expect(await db.prepare('SELECT count(*) AS n FROM sessions').first('n')).toBe(0);
+});
+
+it('fences manual thread changes and records the human reason in audit',async()=>{
+  const browser=new Browser();
+  await browser.login();
+  await db.prepare("UPDATE threads SET state='claimed',version=2,fence=3,lease_owner='worker',lease_until=unixepoch()+300 WHERE tenant_id='ten_a' AND id='thr_a'").run();
+  expect((await browser.hit('/console/threads/thr_a',{action:'force_release',version:'1',reason:'Reassign'})).status).toBe(409);
+  expect((await browser.hit('/console/threads/thr_b',{action:'close',version:'0',reason:'Other tenant'})).status).toBe(404);
+  expect((await browser.hit('/console/threads/thr_a',{action:'force_release',version:'2',reason:'Reassign'})).status).toBe(303);
+  expect(await db.prepare("SELECT state,version,fence,lease_owner FROM threads WHERE tenant_id='ten_a' AND id='thr_a'").first())
+    .toMatchObject({state:'triaged',version:3,fence:4,lease_owner:null});
+  expect((await browser.hit('/console/threads/thr_a',{action:'close',version:'3',reason:'Done'})).status).toBe(303);
+  expect(await db.prepare("SELECT actor,detail FROM audit_log WHERE tenant_id='ten_a' AND action='thread.close'").first())
+    .toMatchObject({actor:'human:usr_a',detail:'{"reason":"Done"}'});
+});

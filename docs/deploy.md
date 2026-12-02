@@ -1,0 +1,30 @@
+# Deploy on your Cloudflare account
+
+## Local setup
+
+Copy `wrangler.example.jsonc` to the ignored `wrangler.jsonc`. The example binds `DB`, `MAIL` and `EMAIL`, disables preview URLs and uses reserved hostnames. Install dependencies with `npm ci`.
+
+```sh
+npx wrangler d1 migrations apply DB --local
+npm run admin -- bootstrap example owner@customer.example
+npm run admin -- domain add example shop-a.example
+npm run admin -- member add example approver@customer.example approver
+npm run admin -- token example worker worker '*'
+```
+
+The domain add command prints an ID. Use it in place of the wildcard for least privilege. The token is printed once. To register a webhook, export the same `WEBHOOK_MASTER_KEY` used by the Worker and run:
+
+```sh
+npm run admin -- webhook example https://hooks.customer.example/inbox '*' api.mail-gw.example.net app.mail-gw.example.net thread.ready
+```
+
+Store the printed signing secret with the webhook receiver. Use `member remove SLUG EMAIL` to remove access and `domain remove SLUG DOMAIN` to disable a routing domain. Add `--config PATH` to choose a local configuration file.
+
+## Cloudflare setup
+
+1. Create a D1 database and an R2 bucket in your account. Set their binding values in `wrangler.jsonc`, keep D1 read replication disabled, and set a one-day R2 lifecycle rule for the `ephemeral/` prefix.
+2. Configure the two custom hostnames, set `LOGIN_FROM` to a sender permitted by Email Sending, and provision independent `WEBHOOK_MASTER_KEY` and `SESSION_PEPPER` secrets with Wrangler. Keep `workers_dev: false` and `preview_urls: false`.
+3. Apply the migration with `npx wrangler d1 migrations apply DB --remote`, then run the bootstrap, domain and member commands above with `--remote` and your deployment values. Use a human login address outside all active routing domains.
+4. For Access mode, set `AUTH_MODE=access`, your Access team hostname in `TEAM_DOMAIN`, and the app audience in `POLICY_AUD`. Protect the app hostname with Access and retain the app's membership allowlist.
+5. Deploy with `npx wrangler deploy`. Configure Email Routing for the intended recipients and verify Email Sending eligibility, including recipient restrictions for your plan.
+6. Verify host isolation, login, signed webhook delivery and a controlled mail round trip before routing customer traffic. Match send receipts against provider activity before treating them as proof of a send.
