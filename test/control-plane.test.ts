@@ -127,6 +127,17 @@ it('enforces whitelist, hosted-email exclusion, expiry, single use and logout',a
   expect((await browser.hit('/auth/verify',{token:expired})).status).toBe(404);
 });
 
+it('keeps the first sign-in link usable after resending in the same browser',async()=>{
+  const browser=new Browser();
+  await browser.hit('/auth/login');
+  const headers={'CF-Connecting-IP':'192.0.2.1'};
+  expect((await browser.hit('/auth/login',{email:owner},headers)).status).toBe(200);
+  const first=new URL(sends[0].text.split(' ').at(-1)!);
+  expect((await browser.hit('/auth/login',{email:owner},headers)).status).toBe(200);
+  expect(sends).toHaveLength(2);
+  expect((await browser.hit(first.pathname+first.search)).status).toBe(200);
+});
+
 it('rejects missing origin, cross-site metadata and invalid CSRF tokens',async()=>{
   const browser=new Browser();
   await browser.hit('/auth/login');

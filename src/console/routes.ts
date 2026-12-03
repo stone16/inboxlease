@@ -32,7 +32,8 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
   };
   if (path==='/auth/login') {
     if (form) {
-      const binding=randomToken();
+      const prior=cookie(request,loginCookie);
+      const binding=prior && tokenPattern.test(prior) ? prior : randomToken();
       await requestLink(env,ctx,form.get('email') ?? '',request.headers.get('CF-Connecting-IP') ?? '',binding);
       const response=await show('Check your inbox',html`<p>If your address is eligible, you will receive a sign-in link.</p>`,csrf);
       response.headers.append('Set-Cookie',setCookie(loginCookie,binding,900));
