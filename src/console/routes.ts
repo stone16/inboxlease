@@ -1,6 +1,6 @@
 import { accessEmail,authMode,members,sessionIdentity } from '../auth/identity';
 import { consumeLink,inspectLink,logout,requestLink } from '../auth/magic';
-import { checkedForm,cookie,csrfCookie,randomToken,setCookie,tokenPattern } from '../auth/security';
+import { checkedForm,cookie,csrfCookie,loginCookie,randomToken,setCookie,tokenPattern } from '../auth/security';
 import { decideOutbound,manageThread } from '../core/state';
 import { dispatchOne } from '../engine/outbound/dispatch';
 import { ToolError,type Env } from '../shared/tenancy';
@@ -32,23 +32,28 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
   };
   if (path==='/auth/login') {
     if (form) {
-      await requestLink(env,ctx,form.get('email') ?? '',request.headers.get('CF-Connecting-IP') ?? '');
-      return show('Check your inbox',html`<p>If your address is eligible, you will receive a sign-in link.</p>`,csrf);
+      const binding=randomToken();
+      await requestLink(env,ctx,form.get('email') ?? '',request.headers.get('CF-Connecting-IP') ?? '',binding);
+      const response=await show('Check your inbox',html`<p>If your address is eligible, you will receive a sign-in link.</p>`,csrf);
+      response.headers.append('Set-Cookie',setCookie(loginCookie,binding,900));
+      return response;
     }
     return show('Sign in',html`<form action="/auth/login" method="post">${csrfField(csrf)}
       <label>Email <input name="email" type="email" required maxlength="254" autocomplete="email"></label><button>Send sign-in link</button></form>`,csrf);
   }
   if (path==='/auth/verify') {
+    const binding=cookie(request,loginCookie) ?? '';
     const token=form ? form.get('token') ?? '' : url.searchParams.get('t') ?? '';
     if (form) {
-      const session=await consumeLink(env,token);
+      const session=await consumeLink(env,token,binding);
       if (!session) return missing();
       const response=redirect('/');
       response.headers.append('Set-Cookie',session);
+      response.headers.append('Set-Cookie',setCookie(loginCookie,'',0));
       response.headers.append('Set-Cookie',setCookie(csrfCookie,randomToken(),3600));
       return response;
     }
-    const email=await inspectLink(env.DB,token);
+    const email=await inspectLink(env,token,binding);
     if (!email) return missing();
     const [local,domain]=email.split('@');
     return show('Confirm sign-in',html`<p>${local[0]}***@${domain}</p><form action="/auth/verify" method="post">

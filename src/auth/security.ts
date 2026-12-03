@@ -2,6 +2,7 @@ import { timingSafeEqual } from 'node:crypto';
 import type { Env } from '../shared/tenancy';
 
 export const sessionCookie='__Host-il_s';
+export const loginCookie='__Host-il_login';
 export const csrfCookie='__Host-il_csrf';
 export const tokenPattern=/^[a-f0-9]{64}$/;
 export function randomToken() {
@@ -42,7 +43,8 @@ export function harden(response:Response) {
   headers.set('Cache-Control','no-store, private');
   headers.set('X-Frame-Options','DENY');
   headers.set('X-Content-Type-Options','nosniff');
-  headers.set('Referrer-Policy','no-referrer');
+  headers.set('Referrer-Policy','strict-origin');
+  headers.set('Strict-Transport-Security','max-age=31536000');
   headers.set('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
   return new Response(response.body,{status:response.status,headers});
 }

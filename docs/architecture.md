@@ -7,3 +7,15 @@ Email Routing resolves the recipient domain to a tenant before applying inbound 
 Agents claim a thread with a fencing token and submit a versioned draft. The app authenticates a human and checks current membership before a decision. An approved draft is queued and dispatched through Email Sending. An ambiguous outcome enters the review queue and requires a human to reconcile the provider record.
 
 The cron handler expires leases, sends queued mail, retries webhook deliveries, and clears OTP and authentication records. Standard Webhooks signatures authenticate the three thin event types.
+
+## Library contract
+
+On the app host Core owns `/`, `/auth/*`, `/console*` and `/t/*`. Embedders can own `/billing`, `/pricing`, `/hosted.css` and `/api/*`.
+
+| Export | Purpose |
+| --- | --- |
+| `worker`, `Env` | Worker handlers and bindings |
+| `members`, `sessionIdentity`, `Member` | Session and workspace membership lookup |
+| `checkedForm`, `cookie`, `csrfCookie`, `harden`, `randomToken`, `sessionCookie`, `setCookie`, `tokenPattern` | Shared form, cookie and response security |
+| `effectivePlan`, `plans`, `BillingPlan`, `PaymentProvider`, `Plan`, `PlanStatus`, `SubscriptionSnapshot` | Plan limits and subscription contract |
+| `inboxlease/migrations/*` | Core D1 SQL migrations |

@@ -13,6 +13,7 @@ export interface Env {
   APP_HOST: string;
   LOGIN_FROM: string;
   WEBHOOK_MASTER_KEY: string;
+  OPEN_SIGNUP?: string;
   AUTH_MODE?: string;
   CONSOLE_AUTH?: string;
   SESSION_PEPPER?: string;

@@ -3,9 +3,11 @@ import type { Env } from '../shared/tenancy';
 import { members, sessionIdentity } from './identity';
 import { randomToken, sessionCookie, setCookie, tokenPattern } from './security';
 
+import { canSignIn, provision } from './signup';
+
 const sessionAge=14*86400;
 
-export async function requestLink(env:Env,ctx:Pick<ExecutionContext,'waitUntil'>,emailInput:string,ip:string) {
+export async function requestLink(env:Env,ctx:Pick<ExecutionContext,'waitUntil'>,emailInput:string,ip:string,binding:string) {
   const email=mailbox(emailInput);
   if (!email || !ip || ip.length>64 || !env.SESSION_PEPPER) return;
   const token=randomToken();
@@ -16,29 +18,30 @@ export async function requestLink(env:Env,ctx:Pick<ExecutionContext,'waitUntil'>
     SELECT ?1,?2,?3,unixepoch()+900,unixepoch()
     WHERE (SELECT count(*) FROM login_tokens WHERE email=?2 AND created_at>unixepoch()-900)<3
       AND (SELECT count(*) FROM login_tokens WHERE ip_hmac=?3 AND created_at>unixepoch()-3600)<10`)
-    .bind(await sha256(token),email,ipHash).run();
+    .bind(await sha256(token+binding),email,ipHash).run();
   if (!meta.changes) return;
   ctx.waitUntil((async()=>{
-    if (!(await members(env.DB,email)).length) return;
+    if (!await canSignIn(env,email)) return;
     const link='https://'+env.APP_HOST+'/auth/verify?t='+token;
     await env.EMAIL.send({from:env.LOGIN_FROM,to:email,subject:'Sign in to inboxlease',text:'Confirm sign-in: '+link});
   })().catch(()=>undefined));
 }
 
-export async function inspectLink(db:D1Database,token:string) {
-  if (!tokenPattern.test(token)) return null;
-  const email=await db.prepare(`SELECT email FROM login_tokens WHERE id=? AND consumed_at IS NULL AND expires_at>unixepoch()`)
-    .bind(await sha256(token)).first<string>('email');
-  if (!email || !(await members(db,email)).length) return null;
+export async function inspectLink(env:Env,token:string,binding:string) {
+  if (!tokenPattern.test(token) || !tokenPattern.test(binding)) return null;
+  const email=await env.DB.prepare(`SELECT email FROM login_tokens WHERE id=? AND consumed_at IS NULL AND expires_at>unixepoch()`)
+    .bind(await sha256(token+binding)).first<string>('email');
+  if (!email || !await canSignIn(env,email)) return null;
   return email;
 }
 
-export async function consumeLink(env:Env,token:string) {
-  const email=await inspectLink(env.DB,token);
+export async function consumeLink(env:Env,token:string,binding:string) {
+  const email=await inspectLink(env,token,binding);
   if (!email) return null;
   const used=await env.DB.prepare(`UPDATE login_tokens SET consumed_at=unixepoch()
-    WHERE id=? AND consumed_at IS NULL AND expires_at>unixepoch() RETURNING email`).bind(await sha256(token)).first();
+    WHERE id=? AND consumed_at IS NULL AND expires_at>unixepoch() RETURNING email`).bind(await sha256(token+binding)).first();
   if (!used) return null;
+  await provision(env,email);
   const member=(await members(env.DB,email))[0];
   if (!member) return null;
   const session=randomToken();

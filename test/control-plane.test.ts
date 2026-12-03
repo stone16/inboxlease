@@ -54,18 +54,20 @@ async function hit(path:string,init:RequestInit={},config:Env=base) {
 }
 
 class Browser {
+  referrerPolicy:string|null=null;
   readonly jar=new Map<string,string>();
   constructor(readonly config=base) {}
   async hit(path:string,fields?:Record<string,string|string[]>,overrides:Record<string,string>={}) {
     const headers=new Headers({'Cookie':[...this.jar].map(([k,v])=>k+'='+v).join('; '),...overrides});
     const form=new URLSearchParams();
     if (fields) {
-      if (!headers.has('Origin')) headers.set('Origin',app);
+      if (!headers.has('Origin')) headers.set('Origin',this.referrerPolicy==='no-referrer' ? 'null' : app);
       if (!headers.has('Sec-Fetch-Site')) headers.set('Sec-Fetch-Site','same-origin');
       form.set('csrf',this.jar.get('__Host-il_csrf') ?? '');
       for(const [name,value] of Object.entries(fields)) for(const item of [value].flat()) form.append(name,item);
     }
     const response=await hit(path,{headers,method:fields?'POST':'GET',body:fields?form:undefined},this.config);
+    this.referrerPolicy=response.headers.get('Referrer-Policy');
     for (const cookie of response.headers.getSetCookie()) {
       const entry=cookie.split(';')[0];
       const [key,value]=entry.split('=');
@@ -75,7 +77,7 @@ class Browser {
   }
   async login() {
     await this.hit('/auth/login');
-    await this.hit('/auth/login',{email:owner},{'CF-Connecting-IP':'192.0.2.1'});
+    expect((await this.hit('/auth/login',{email:owner},{'CF-Connecting-IP':'192.0.2.1'})).status).toBe(200);
     const token=new URL(sends.at(-1)!.text.split(' ').at(-1)!).searchParams.get('t')!;
     expect((await this.hit('/auth/verify?t='+token)).status).toBe(200);
     expect((await this.hit('/auth/verify',{token})).status).toBe(303);
@@ -90,6 +92,7 @@ it('isolates hosts and sends strict headers on success and failure',async()=>{
   expect((await hit('/auth/login',{headers:{Host:'wrong.example'}})).status).toBe(404);
   const page=await hit('/auth/login');
   expect(page.headers.get('Cache-Control')).toBe('no-store, private');
+  expect(page.headers.get('Strict-Transport-Security')).toBe('max-age=31536000');
   expect(page.headers.get('X-Frame-Options')).toBe('DENY');
   expect(page.headers.get('X-Content-Type-Options')).toBe('nosniff');
   expect(page.headers.get('Content-Security-Policy')).toContain("default-src 'none'");
@@ -117,7 +120,9 @@ it('enforces whitelist, hosted-email exclusion, expiry, single use and logout',a
   await browser.hit('/auth/login');
   await browser.hit('/auth/login',{email:owner},{'CF-Connecting-IP':'192.0.2.1'});
   const expired=new URL(sends.at(-1)!.text.split(' ').at(-1)!).searchParams.get('t')!;
-  await db.prepare('UPDATE login_tokens SET expires_at=unixepoch()-1 WHERE id=?').bind(await sha256(expired)).run();
+  const binding=browser.jar.get('__Host-il_login');
+  const update=await db.prepare('UPDATE login_tokens SET expires_at=unixepoch()-1 WHERE id=?').bind(await sha256(expired+binding)).run();
+  expect(update.meta.changes).toBe(1);
   expect((await browser.hit('/auth/verify?t='+expired)).status).toBe(404);
   expect((await browser.hit('/auth/verify',{token:expired})).status).toBe(404);
 });
@@ -279,4 +284,47 @@ it('limits Magic Links independently by email and trusted IP',async()=>{
   await browser.hit('/auth/login',{email:'another@customer.example'},{'CF-Connecting-IP':'192.0.2.20'});
   expect(await db.prepare('SELECT max(n) AS maximum FROM (SELECT count(*) n FROM login_tokens GROUP BY ip_hmac)').first('maximum')).toBe(10);
   expect(await db.prepare('SELECT count(*) n FROM login_tokens').first('n')).toBe(13);
+});
+
+async function requestSignup(browser:Browser,email:string) {
+  await browser.hit('/auth/login');
+  expect((await browser.hit('/auth/login',{email},{'CF-Connecting-IP':'192.0.2.8'})).status).toBe(200);
+  return sends.at(-1)?.text.split(' ').at(-1);
+}
+
+it.each([undefined,'true'])('keeps signups invite-only when OPEN_SIGNUP is %s',async(OPEN_SIGNUP)=>{
+  expect(await requestSignup(new Browser({...base,OPEN_SIGNUP}),'new@outside.example')).toBeUndefined();
+});
+
+it('binds the confirmation to the requesting browser and creates one Free workspace',async()=>{
+  const config={...base,OPEN_SIGNUP:'free'};
+  const browser=new Browser(config);
+  const other=new Browser(config);
+  const url=await requestSignup(browser,'new@outside.example');
+  const token=new URL(url!).searchParams.get('t')!;
+  await other.hit('/auth/login');
+  expect((await other.hit(url!)).status).toBe(404);
+  expect((await other.hit('/auth/verify',{token})).status).toBe(404);
+  expect((await browser.hit(url!)).status).toBe(200);
+  expect((await Promise.all([
+    browser.hit('/auth/verify',{token}),browser.hit('/auth/verify',{token}),
+  ])).map(response=>response.status).sort()).toEqual([303,404]);
+  expect(browser.jar.get('__Host-il_login')).toBe('');
+  const second=await requestSignup(browser,'new@outside.example');
+  expect((await browser.hit('/auth/verify',{token:new URL(second!).searchParams.get('t')!})).status).toBe(303);
+  const {results}=await db.prepare("SELECT t.plan,m.role FROM tenants t JOIN memberships m ON m.tenant_id=t.id JOIN users u ON u.id=m.user_id WHERE u.email=?").bind('new@outside.example').all();
+  expect(results).toEqual([{plan:'free',role:'owner'}]);
+  expect(await db.prepare("SELECT count(*) n FROM tenants WHERE plan='free'").first('n')).toBe(1);
+});
+
+it('excludes active hosted domains at request and confirmation',async()=>{
+  const browser=new Browser({...base,OPEN_SIGNUP:'free'});
+  expect(await requestSignup(browser,hosted)).toBeUndefined();
+  const url=await requestSignup(browser,'new@outside.example');
+  const token=new URL(url!).searchParams.get('t')!;
+  expect((await browser.hit(url!)).status).toBe(200);
+  await activateDomain(db,'ten_a',id('dom'),'outside.example',null);
+  expect((await browser.hit(url!)).status).toBe(404);
+  expect((await browser.hit('/auth/verify',{token})).status).toBe(404);
+  expect(await db.prepare("SELECT count(*) n FROM users WHERE email=?").bind('new@outside.example').first('n')).toBe(0);
 });

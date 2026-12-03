@@ -1,5 +1,8 @@
 import { expect, it } from 'vitest';
 
+import * as lib from '../src/lib';
+import { control } from '../src/console/routes';
+
 const sources=import.meta.glob<string>("../src/**/*.ts",{eager:true,query:"?raw",import:"default"});
 const files=Object.keys(sources).map(path=>path.slice("../src/".length));
 
@@ -23,6 +26,7 @@ it('freezes statement-level tenancy exemptions',()=>{
     .map(match=>file+':'+match[1])).sort();
   expect(exemptions).toEqual([
     'auth/identity.ts:auth-token',
+    'auth/signup.ts:auth-signup','auth/signup.ts:auth-signup','auth/signup.ts:auth-signup',
     'engine/cron.ts:cron-global','engine/cron.ts:cron-global','engine/cron.ts:cron-global','engine/cron.ts:cron-global',
     'engine/events/deliver.ts:cron-global','engine/inbound/handler.ts:inbound-resolve','engine/mcp/server.ts:auth-token','engine/outbound/dispatch.ts:cron-global',
   ]);
@@ -39,6 +43,7 @@ function scoped(sql:string,guard='',leaseGuard='') {
   return parts.every(part=>{
     if (!tenantTable.test(part)) return true;
     if (/\/\* tenancy: (?:cron-global|inbound-resolve|auth-token) \*\//.test(part) && /^\s*SELECT/i.test(part)) return true;
+    if (/\/\* tenancy: auth-signup \*\//.test(part) && /^\s*(?:SELECT 1 FROM domains|INSERT INTO (?:tenants|memberships)\b)/i.test(part)) return true;
     if (scopePredicate.test(part)) return true;
     // Direct inserts carry an explicit tenant binding, while INSERT SELECT must scope its source.
     return /^\s*INSERT\s+INTO\s+\w+\s*\([^)]*\btenant_id\b[^)]*\)\s*VALUES\s*\(/is.test(part);
@@ -61,6 +66,36 @@ it('requires tenant constraints in prepared SQL',()=>{
     const guard=source.match(/const guard = \x60([^\x60]+)\x60/)?.[1];
     for (const [,literal] of source.matchAll(preparedLiteral)) {
       expect(scoped(literal.slice(1,-1),guard,leaseGuard),file+'\n'+literal).toBe(true);
+    }
+  }
+});
+
+it('freezes the public runtime exports',()=>{
+  expect(Object.keys(lib).sort()).toMatchInlineSnapshot(`
+    [
+      "checkedForm",
+      "cookie",
+      "csrfCookie",
+      "effectivePlan",
+      "harden",
+      "members",
+      "plans",
+      "randomToken",
+      "sessionCookie",
+      "sessionIdentity",
+      "setCookie",
+      "tokenPattern",
+      "worker",
+    ]
+  `);
+});
+
+it('leaves Cloud paths unclaimed on the app host',async()=>{
+  const env={APP_HOST:'app.example',SESSION_PEPPER:'synthetic'} as lib.Env;
+  for (const path of ['/billing','/billing/checkout','/pricing','/hosted.css','/api/webhooks/stripe','/api/engine/sign-in']) {
+    for (const method of ['GET','POST']) {
+      const response=await control(new Request('https://app.example'+path,{method}),env,{waitUntil(){}},()=>{});
+      expect(response.status).toBe(404);
     }
   }
 });

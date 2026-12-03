@@ -28,3 +28,7 @@ Store the printed signing secret with the webhook receiver. Use `member remove S
 4. For Access mode, set `AUTH_MODE=access`, your Access team hostname in `TEAM_DOMAIN`, and the app audience in `POLICY_AUD`. Protect the app hostname with Access and retain the app's membership allowlist.
 5. Deploy with `npx wrangler deploy`. Configure Email Routing for the intended recipients and verify Email Sending eligibility, including recipient restrictions for your plan.
 6. Verify host isolation, login, signed webhook delivery and a controlled mail round trip before routing customer traffic. Match send receipts against provider activity before treating them as proof of a send.
+
+### Open signup
+
+Magic Link login is invitation-only by default. Set `OPEN_SIGNUP` to the literal `free` to create one Free workspace for a verified email without memberships. Addresses on active hosted domains are ineligible. Users must confirm the Magic Link in the browser that requested it.

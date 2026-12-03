@@ -2,6 +2,8 @@
 
 | Path | Responsibility |
 | --- | --- |
+| src/lib.ts | Public library entry point |
+| .github/ | CI and npm release workflows |
 | migrations/ | D1 schema |
 | src/auth/ | Magic Link, Access and form security |
 | src/console/ | Server-rendered console and approval routes |
