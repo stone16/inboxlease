@@ -5,11 +5,12 @@ import { decideOutbound,manageThread } from '../core/state';
 import { dispatchOne } from '../engine/outbound/dispatch';
 import { ToolError,type Env } from '../shared/tenancy';
 import { agents,agentAction } from './agents';
-import { csrfField,html,page,redirect } from './html';
+import { csrfField,html,page,problem,redirect } from './html';
 import { queue } from './queue';
 import { message,threads } from './threads';
 
-const missing=()=>new Response('Not found',{status:404});
+const missing=()=>problem(404,'Not found','This page does not exist or you cannot open it.');
+const unavailable=()=>problem(503,'Unavailable','Service unavailable.');
 export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,'waitUntil'>,notify:(tenantId:string)=>void) {
   const url=new URL(request.url);
   const path=url.pathname;
@@ -17,14 +18,14 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
   const mode=authMode(env);
   const magic=mode==='magic_link';
   if (!route && path!=='/' && !path.startsWith('/auth/')) return missing();
-  if (!magic && mode!=='access') return new Response('Unavailable',{status:503});
+  if (!magic && mode!=='access') return unavailable();
   if (path.startsWith('/auth/') && !magic) return missing();
-  if (magic && !env.SESSION_PEPPER) return new Response('Unavailable',{status:503});
+  if (magic && !env.SESSION_PEPPER) return unavailable();
   if (request.method!=='GET' && request.method!=='POST') return missing();
   const existing=cookie(request,csrfCookie);
   const csrf=existing && tokenPattern.test(existing) ? existing : randomToken();
   const form=request.method==='POST' ? await checkedForm(request,env) : null;
-  if (request.method==='POST' && !form) return new Response('Forbidden',{status:403});
+  if (request.method==='POST' && !form) return problem(403,'Forbidden','This form could not be verified. Reload the page and try again.');
   const show=async (...args:Parameters<typeof page>)=>{
     const response=await page(...args);
     if (existing!==csrf) response.headers.append('Set-Cookie',setCookie(csrfCookie,csrf,3600));
@@ -39,8 +40,8 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
       response.headers.append('Set-Cookie',setCookie(loginCookie,binding,900));
       return response;
     }
-    return show('Sign in',html`<form action="/auth/login" method="post">${csrfField(csrf)}
-      <label>Email <input name="email" type="email" required maxlength="254" autocomplete="email"></label><button>Send sign-in link</button></form>`,csrf);
+    return show('Sign in',html`<p>Sign-in links work once, for 15 minutes, in the browser that requested them.</p><form action="/auth/login" method="post">${csrfField(csrf)}
+      <label>Email <input name="email" type="email" required maxlength="254" autocomplete="email"></label><button class="primary">Send sign-in link</button></form>`,csrf);
   }
   if (path==='/auth/verify') {
     const binding=cookie(request,loginCookie) ?? '';
@@ -58,7 +59,7 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
     if (!email) return missing();
     const [local,domain]=email.split('@');
     return show('Confirm sign-in',html`<p>${local[0]}***@${domain}</p><form action="/auth/verify" method="post">
-      ${csrfField(csrf)}<input type="hidden" name="token" value="${token}"><button>Confirm sign-in</button></form>`,csrf);
+      ${csrfField(csrf)}<input type="hidden" name="token" value="${token}"><button class="primary">Confirm sign-in</button></form>`,csrf);
   }
   if (path==='/auth/logout' && form) {
     const response=redirect('/auth/login');
@@ -74,12 +75,13 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
   if (!choices.length) return missing();
   if ((!route || !slug) && choices.length>1) {
     if (form || route?.[2]) return missing();
-    return show('Choose a tenant',html`<ul>${choices.map(choice=>html`<li><a href="/t/${choice.slug}/console/queue">${choice.slug}</a></li>`)}</ul>`,csrf);
+    return show('Choose a workspace',html`<ul>${choices.map(choice=>html`<li><a href="/t/${choice.slug}/console/queue">${choice.slug}</a> · ${choice.role}</li>`)}</ul>${choices.length===100?html`<p>Up to 100 workspaces shown.</p>`:''}`,csrf);
   }
   const member=slug ? choices.find(choice=>choice.slug===slug) : choices[0];
   if (!member) return missing();
   const base='/t/'+member.slug+'/console';
   const area=route?.[2] || 'queue';
+  const ownerOnly=()=>problem(403,'Forbidden','Only workspace owners can open this page.',base+'/queue','Back to queue',csrf,member,magic);
   const render=(title:string,body:Parameters<typeof page>[1])=>show(title,body,csrf,member,magic);
   if (!route) return form ? missing() : redirect(base+'/queue');
 
@@ -101,7 +103,7 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
       return redirect(base+'/queue');
     }
     if (area==='agents') {
-      if (member.role!=='owner') return new Response('Forbidden',{status:403});
+      if (member.role!=='owner') return ownerOnly();
       if (form) {
         const token=await agentAction(env,member,form);
         return token ? render('Agent access',await agents(env,member,csrf,token)) : redirect(base+'/agents');
@@ -132,17 +134,42 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
       return !result ? missing() : result instanceof Response ? result : render('Message',result);
     }
     if (area==='domains') {
-      if (member.role!=='owner') return new Response('Forbidden',{status:403});
-      const {results}=await env.DB.prepare(`SELECT name,status,auto_send FROM domains WHERE tenant_id=? ORDER BY name LIMIT 100`)
-        .bind(member.tenant_id).all<{name:string;status:string;auto_send:number}>();
-      return render('Domains',html`<table><thead><tr><th>Domain</th><th>Status</th><th>Auto-send</th></tr></thead>
-        <tbody>${results.map(row=>html`<tr><td>${row.name}</td><td>${row.status}</td><td>${row.auto_send?'On':'Off'}</td></tr>`)}</tbody></table>
+      if (member.role!=='owner') return ownerOnly();
+      const [domains,active]=await Promise.all([
+        env.DB.prepare(`SELECT name,status,auto_send FROM domains WHERE tenant_id=? ORDER BY name LIMIT 100`)
+          .bind(member.tenant_id).all<{name:string;status:string;auto_send:number}>(),
+        env.DB.prepare(`SELECT 1 FROM domains WHERE tenant_id=? AND status='active' LIMIT 1`).bind(member.tenant_id).first(),
+      ]);
+      return render('Domains',html`<table role="table"><thead><tr><th>Domain</th><th>Status</th><th>Auto-send</th></tr></thead>
+        <tbody>${domains.results.map(row=>html`<tr><td data-label="Domain">${row.name}</td><td data-label="Status"><span class="stamp neutral">${row.status}</span></td><td data-label="Auto-send">${row.auto_send?'On':'Off'}</td></tr>`)}</tbody></table>
+        ${active ? '' : html`<p>This workspace has no active mail domains. A service administrator can configure one.</p>`}
         <p>Configure one SPF record, DKIM and DMARC. Use SPF <code>-all</code> for receive-only domains.</p>`);
     }
   } catch (error) {
-    if (!(error instanceof ToolError)) throw error;
+    if (!(error instanceof ToolError)) return problem(500,'Request failed','Request failed.');
     if (error.code==='NOT_FOUND') return missing();
-    return new Response(error.code,{status:error.code==='STALE_CONTEXT'?409:400});
+    const thread=area.startsWith('threads/');
+    const back=base+'/'+(thread || area==='agents' ? area : 'queue');
+    const destination=thread?'thread':area==='agents'?'agent access':'queue';
+    const link='Back to '+destination;
+    if (error.code==='STALE_CONTEXT') {
+      return problem(409,'Action unavailable',`This action could not be applied. Reload the ${destination} to review its current state.`,back,link,csrf,member,magic);
+    }
+    const metric=error.details.metric;
+    const copy:Record<string,string>={
+      REASON_REQUIRED:thread?'A reason is required.':'A note is required to reject or void.',
+      CONFIRMATION_REQUIRED:'Retry needs confirmation that no send occurred.',
+      NEW_INBOUND_REVIEW_REQUIRED:'Confirm you reviewed the new inbound message before approving.',
+      INVALID_BODY:'The edited draft is empty or larger than 32,768 bytes (UTF-8).',
+      INVALID_WEBHOOK_URL:'Check the webhook URL requirements.',
+      INVALID_TOKEN:'Check the agent name and domain.',
+      INVALID_WEBHOOK:'Check the webhook domains and events.',
+    };
+    if (error.code==='QUOTA_EXCEEDED' && (metric==='tokens' || metric==='webhooks')) {
+      copy.QUOTA_EXCEEDED=`This workspace has reached its active ${metric==='tokens'?'token':'webhook'} limit. Check the quotas on this page.`;
+    }
+    const detail=Object.hasOwn(copy,error.code) ? copy[error.code] : undefined;
+    return problem(400,'Action unavailable',detail ?? 'The request could not be applied.',back,link,csrf,member,magic,detail?undefined:error.code);
   }
   return missing();
 }

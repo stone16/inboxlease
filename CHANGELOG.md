@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1
+
+- Separate original and edited draft approval and mark untrusted email in the console.
+- Reflow review, audit and access pages on narrow screens and provide actionable browser error pages.
+
 ## 0.1.0
 
 - Added the Worker library entry point and packaged Core migrations for exact-version dependencies.

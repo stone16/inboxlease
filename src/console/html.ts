@@ -1,34 +1,78 @@
-import { html } from 'hono/html';
+import { html,raw } from 'hono/html';
 import type { HtmlEscapedString } from 'hono/utils/html';
 import type { Member } from '../auth/identity';
 
 const css=`
-:root{color-scheme:light dark;--line:#858585;--risk:#ac182a;--warn:#765000}
-@media(prefers-color-scheme:dark){:root{--risk:#ff929e;--warn:#ffd27a}}
-body{margin:0;font:13px/20px system-ui,sans-serif;color:CanvasText;background:Canvas}
-header,nav,main{padding:8px 16px}header,nav{border-bottom:1px solid var(--line)}
-nav a{margin-right:16px}a{color:LinkText}h1,h2{margin:8px 0;font-size:16px}
-table{width:100%;border-collapse:collapse;text-align:left}th,td{padding:4px 8px;border-bottom:1px solid var(--line);vertical-align:top}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.grid>*{min-width:0}
-.scroll{overflow:auto}.risk{color:var(--risk);font-weight:700}.held{color:var(--warn)}
-pre,code{font-family:ui-monospace,monospace;overflow-wrap:anywhere}pre{white-space:pre-wrap}
-textarea{width:100%;box-sizing:border-box}input,select,button,textarea{font:inherit;margin:2px}
-form{margin:4px 0}.inline{display:inline}.copy{user-select:all;border:1px solid var(--line);padding:8px}
-@media(max-width:760px){.grid{grid-template-columns:1fr}}
+:root{color-scheme:light dark;--il-bg:#F6F7F7;--il-ink:#14181B;--il-card:#FFF;--il-muted:#EEF1F2;--il-meta:#4E5860;--il-primary:#0B6B4D;--il-on-primary:#FFF;--il-risk:#B4231B;--il-risk-bg:#FCEDEC;--il-warning:#7A4E00;--il-warning-bg:#FDF4E2;--il-line:#D3D9DD;--il-input:#76828A}
+@media(prefers-color-scheme:dark){:root{--il-bg:#101417;--il-ink:#E7ECEA;--il-card:#171C20;--il-muted:#1E252A;--il-meta:#A3AFAB;--il-primary:#62D6A4;--il-on-primary:#06261A;--il-risk:#FF8D84;--il-risk-bg:#3A1714;--il-warning:#F0C060;--il-warning-bg:#33270D;--il-line:#2F3A41;--il-input:#6F7D86}}
+*{box-sizing:border-box}
+body{margin:0;font:14px/20px system-ui,-apple-system,"Segoe UI","PingFang SC","Hiragino Sans","Noto Sans CJK SC",sans-serif;color:var(--il-ink);background:var(--il-bg);overflow-wrap:anywhere}
+header,nav,main{max-width:1280px;margin-inline:auto;padding:12px 16px}header,nav{border-bottom:1px solid var(--il-line)}
+header{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px}header form{margin:0 auto 0 0}
+nav{display:flex;flex-wrap:wrap;gap:8px 16px}a{color:inherit;text-underline-offset:3px;display:inline-block;min-height:24px;padding-block:2px}
+h1{font-size:20px;line-height:28px}h2{font-size:16px;line-height:24px}h1,h2{font-weight:650;margin:0 0 12px}
+p{max-width:72ch;margin:8px 0}main{padding-block:24px}
+table{width:100%;border-collapse:collapse;text-align:left;background:var(--il-card)}th,td{padding:8px 12px;border-bottom:1px solid var(--il-line);vertical-align:top}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:24px}.grid>*{min-width:0}
+.queue{grid-template-columns:minmax(320px,2fr) minmax(0,3fr);margin-top:24px}
+.queue-list{grid-column:1;grid-row:1}.queue #review{grid-column:2;grid-row:1}
+.queue-list ul{list-style:none;padding:0;margin:0;background:var(--il-card)}
+.queue-list a{display:block;padding:10px 12px;border-bottom:1px solid var(--il-line);border-inline-start:3px solid transparent;text-decoration:none}
+.queue-list a strong{text-decoration:underline;text-underline-offset:3px}
+.queue-list a:hover,.queue-list a[aria-current=true]{background:var(--il-muted)}
+.queue-list a[aria-current=true]{border-inline-start-color:var(--il-primary)}
+pre,code,.tab{font:13px/20px ui-monospace,"SF Mono",Menlo,Consolas,"Noto Sans Mono CJK SC",monospace;overflow-wrap:anywhere}pre{white-space:pre-wrap;margin:8px 0 0}
+.envelope,.draft,.secret{max-width:72ch;margin:12px 0;padding:12px;border-radius:4px;background:var(--il-card);border:1px solid var(--il-input)}
+.envelope{border:1px dashed var(--il-warning)}.secret{background:var(--il-warning-bg)}
+.tab{display:inline-block;border-radius:4px;padding:2px 6px;font-size:11px;line-height:16px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;background:var(--il-muted);color:var(--il-ink)}
+.envelope .tab{background:var(--il-warning);color:var(--il-card)}
+.stamp{display:inline-block;padding:2px 6px;border-radius:4px;margin-block:2px;font-size:12px;line-height:16px}
+.stamp code{font-size:12px;line-height:16px}.neutral{color:var(--il-meta);background:var(--il-muted)}.risk{color:var(--il-risk);background:var(--il-risk-bg)}.attention{color:var(--il-warning);background:var(--il-warning-bg)}
+label{display:block;margin:6px 0}label:has(input[type=checkbox]){min-height:24px}
+input,select,button,textarea{font:inherit;color:inherit;background:var(--il-card);border:1px solid var(--il-input);border-radius:4px;max-width:100%}
+input:not([type=checkbox],[type=hidden]),select,textarea{display:block;min-height:36px;padding:6px 8px;margin-top:4px}
+input[type=checkbox]{width:24px;height:24px;vertical-align:middle;accent-color:var(--il-primary)}
+textarea{width:100%;max-width:72ch}button{min-height:36px;padding:6px 14px;cursor:pointer}
+button:hover{background:var(--il-muted)}button.primary{background:var(--il-primary);color:var(--il-on-primary);border-color:var(--il-primary)}
+button.primary:hover,button.primary:active{background:var(--il-ink);color:var(--il-bg)}
+button.danger,.problem h1{color:var(--il-risk)}
+:focus-visible{outline:2px solid var(--il-primary);outline-offset:2px}
+:user-invalid{background:var(--il-risk-bg)}.decision{border-top:1px solid var(--il-line);margin-top:12px;padding-block:8px}
+.decision a{margin-inline-start:8px}summary{min-height:24px;cursor:pointer;margin-top:8px}
+.copy{user-select:all;border:1px solid var(--il-line);padding:8px}.secret .copy{border:0;padding:0}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px}dt{color:var(--il-meta)}dd{margin:0;min-width:0}
+@media(max-width:1023px){.grid{grid-template-columns:minmax(0,1fr)}.queue .queue-list,.queue #review{grid-area:auto}.decision button{min-height:44px}}
+@media(max-width:639px){
+  input,select,textarea{font-size:16px}
+  table,tbody,tr,td{display:block}thead{position:absolute;inline-size:1px;block-size:1px;overflow:hidden;clip-path:inset(50%)}
+  table tr{padding:8px 0;border-bottom:1px solid var(--il-line)}
+  table td{border:0;display:grid;grid-template-columns:minmax(5rem,1fr) minmax(0,2fr);gap:8px;padding:4px 8px}
+  table td::before{content:attr(data-label);color:var(--il-meta)}
+}
+@media(forced-colors:active){.queue-list a[aria-current=true]{border-inline-start-color:Highlight}.stamp,.tab{border:1px solid CanvasText}:focus-visible{outline-color:Highlight}}
 `;
 export {html};
 export const csrfField=(csrf:string)=>html`<input type="hidden" name="csrf" value="${csrf}">`;
-export async function page(title:string,content:HtmlEscapedString|Promise<HtmlEscapedString>,csrf:string,member?:Member,magic=true) {
+export async function page(title:string,content:HtmlEscapedString|Promise<HtmlEscapedString>,csrf:string,member?:Member,magic=true,status=200) {
   const base=member ? '/t/'+member.slug+'/console' : '';
   return new Response(String(await html`<!doctype html><html lang="en"><meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1"><title>${title} · inboxlease</title>
-  <style>${css}</style><header><strong>inboxlease</strong> ${member?.slug ?? ''}
-  ${member && magic ? html`<form class="inline" action="/auth/logout" method="post">${csrfField(csrf)}<button>Sign out</button>
+  <style>${raw(css)}</style><header><strong>InboxLease</strong> ${member ? html`<span>Workspace <code>${member.slug}</code></span>` : ''}
+  ${member && magic ? html`<form action="/auth/logout" method="post">${csrfField(csrf)}<button>Sign out</button>
     <button name="all" value="yes">Sign out all devices</button></form>` : ''}
   </header>${member ? html`<nav><a href="${base}/queue">Queue</a><a href="${base}/threads">Threads</a>
   ${member.role==='owner' ? html`<a href="${base}/agents">Agents</a><a href="${base}/domains">Domains</a>` : ''}</nav>` : ''}
-  <main><h1>${title}</h1>${content}</main></html>`),{headers:{'Content-Type':'text/html; charset=utf-8'}});
+  <main class="${status>=400?'problem':''}"><h1>${title}</h1>${content}</main></html>`),{status,headers:{'Content-Type':'text/html; charset=utf-8'}});
 }
 export function redirect(path:string) {
   return new Response(null,{status:303,headers:{Location:path}});
+}
+
+export function envelope(body:string,details?:HtmlEscapedString|Promise<HtmlEscapedString>) {
+  return html`<section class="envelope" aria-label="External email, untrusted">
+    <span class="tab">External email · Untrusted</span><pre>${body}</pre>${details ?? ''}</section>`;
+}
+
+export function problem(status:number,title:string,copy:string,path='/',link='Go to start',csrf='',member?:Member,magic=true,code?:string) {
+  return page(title,html`<p>${copy} ${code ? html`<code>${code}</code>` : ''}</p><a href="${path}">${link}</a>`,csrf,member,magic,status);
 }

@@ -165,7 +165,11 @@ it('validates Access RS256 audience, issuer and email before looking up membersh
     const signed=(payload:{email?:string},aud=config.POLICY_AUD,iss=issuer)=>new SignJWT(payload)
       .setProtectedHeader({alg:'RS256',kid:'test'}).setIssuer(iss).setAudience(aud).setExpirationTime('5m').sign(pair.privateKey);
     const access=async(jwt:string)=>hit('/console/queue',{headers:{'Cf-Access-Jwt-Assertion':jwt}},config);
-    expect((await access(await signed({email:owner}))).status).toBe(200);
+    const ownerPage=await access(await signed({email:owner}));
+    expect(ownerPage.status).toBe(200);
+    const ownerHtml=await ownerPage.text();
+    expect(ownerHtml).toContain('/console/agents');
+    expect(ownerHtml).not.toContain('/auth/logout');
     for (const payload of [{},{email:hosted},{email:'stranger@customer.example'}]) {
       expect((await access(await signed(payload))).status).toBe(404);
     }
@@ -195,17 +199,72 @@ it('approves, edits, rejects and reconciles unknown sends through the queue',asy
     if (decision==='edit') await db.prepare("UPDATE outbound SET policy_reasons=? WHERE tenant_id='ten_a' AND id=?")
       .bind(JSON.stringify(["TAINTED","NEW_INBOUND"]),out).run();
     const html=await (await browser.hit('/console/queue?open='+out)).text();
-    expect(html).toContain('X-Gateway-Ref: '+out);
+    expect(html).toContain('.grid>*');
+    expect(html).toContain('<strong>Self-hosted</strong>');
+    expect(html).toContain(' / no limit');
+    expect(html).toContain('<dt>X-Gateway-Ref</dt><dd><code>'+out);
+    expect(html).toContain('class="envelope"');
     expect(html).toContain('TAINTED');
     if (decision==='edit') {
       expect(html).toContain('name="reviewed" value="yes" required');
+      expect(html).not.toContain('name="body"');
+      const edit=await (await browser.hit('/console/queue?open='+out+'&edit=1')).text();
+      expect(edit).toContain('name="body" required maxlength="32768"');
+      expect(edit).toContain('name="reviewed" value="yes" required');
+      expect(edit.match(/name="decision" value="[^"]+"/g)).toEqual(['name="decision" value="edit"']);
       expect((await browser.hit('/console/queue',{id:out,version:"0",decision,body:"Edited"})).status).toBe(400);
     }
+    if (decision==='reject' || decision==='void') expect(html).toContain('name="note" required maxlength="500"');
+    if (decision==='retry') expect(html).toContain('name="unsent" value="yes" required');
     if (decision==='retry') expect((await browser.hit('/console/queue',{id:out,version:'0',decision})).status).toBe(400);
     expect((await browser.hit('/console/queue',{id:out,version:'0',decision,body:'Edited',note:'Reviewed',unsent:'yes',reviewed:'yes'})).status).toBe(303);
     expect(await db.prepare("SELECT status FROM outbound WHERE tenant_id='ten_a' AND id=?").bind(out).first('status')).toBe(expected);
-    if (decision==='edit') expect(sends.at(-1)?.text).toBe('Edited');
+    if (decision==='edit') {
+      expect(sends.at(-1)?.text).toBe('Edited');
+      expect(await db.prepare("SELECT original_body,body_text FROM outbound WHERE tenant_id='ten_a' AND id=?").bind(out).first())
+        .toMatchObject({original_body:'Original',body_text:'Edited'});
+    }
   }
+});
+
+it('never substitutes a held draft for an explicit item outside the queue',async()=>{
+  const browser=new Browser();
+  await browser.login();
+  await db.prepare(`INSERT INTO outbound(id,tenant_id,domain_id,thread_id,created_by,idempotency_key,request_sha256,status,
+    from_addr,to_addr,subject,body_text,based_on_version,policy_reasons,created_at,updated_at)
+    VALUES ('out_held','ten_a',?,'thr_a','worker','key','hash','held','sales@shop-a.example',
+      'buyer@customer.example','Quote','Draft',0,'["<test>"]',0,0)`).bind(domA).run();
+  const normal=await (await browser.hit('/console/queue')).text();
+  expect(normal).toContain('aria-current="true"');
+  expect(normal).toContain('&lt;test&gt;');
+  const missing=await (await browser.hit('/console/queue?open=out_missing&edit=1')).text();
+  expect(missing).toContain('This item is not in the current queue.');
+  expect(missing).not.toContain('name="decision"');
+  expect(missing).not.toContain('name="id" value="out_held"');
+  const close=await browser.hit('/console/threads/thr_a',{action:'close',version:'0',reason:'Done'});
+  expect(close.status).toBe(409);
+  expect(await close.text()).toContain('Reload the thread');
+});
+
+it.each([
+  ['ASCII','a'.repeat(32768)], ['CJK','字'.repeat(10922)+'ab'], ['emoji','😀'.repeat(8192)],
+])('checks the edited draft limit in UTF-8 bytes for %s',async(_name,body)=>{
+  const browser=new Browser({...base,MAX_GLOBAL_SENDS_PER_DAY:'0'});
+  await browser.login();
+  await db.prepare(`INSERT INTO outbound(id,tenant_id,domain_id,thread_id,created_by,idempotency_key,request_sha256,status,
+    from_addr,to_addr,subject,body_text,based_on_version,policy_reasons,created_at,updated_at)
+    VALUES ('out_edit','ten_a',?,'thr_a','worker','key','hash','held','sales@shop-a.example',
+      'buyer@customer.example','Quote','Original',0,'[]',0,0)`).bind(domA).run();
+  const fields={id:'out_edit',version:'0',decision:'edit'};
+  for (const invalid of [body+'a','   ']) {
+    const response=await browser.hit('/console/queue',{...fields,body:invalid});
+    expect(response.status).toBe(400);
+    expect(await response.text()).toContain('32,768 bytes (UTF-8)');
+  }
+  expect((await browser.hit('/console/queue',{...fields,body})).status).toBe(303);
+  expect(await db.prepare("SELECT body_text,original_body FROM outbound WHERE tenant_id='ten_a' AND id='out_edit'").first())
+    .toMatchObject({body_text:body,original_body:'Original'});
+  expect(await db.prepare("SELECT count(*) AS n FROM audit_log WHERE tenant_id='ten_a' AND target_id='out_edit' AND action='outbound.approve'").first('n')).toBe(1);
 });
 
 it('searches threads and audit, escapes inbound text and scopes downloads',async()=>{
@@ -223,7 +282,18 @@ it('searches threads and audit, escapes inbound text and scopes downloads',async
   expect(download.headers.get('Content-Disposition')).toContain("filename*=UTF-8''%E6%8A%A5%E4%BB%B7%27%20test.eml");
   expect(new TextDecoder().decode(await download.arrayBuffer())).toBe('eml');
   expect((await browser.hit('/console/messages/msg_b/raw')).status).toBe(404);
-  expect((await browser.hit('/t/shop-b/console/queue')).status).toBe(404);
+  const foreign=await browser.hit('/t/shop-b/console/queue');
+  const anonymous=await hit('/auth/verify?t=invalid');
+  const missing=await browser.hit('/console/threads/missing');
+  for (const response of [foreign,anonymous,missing]) {
+    expect(response.status).toBe(404);
+    expect(response.headers.get('Content-Type')).toContain('text/html');
+  }
+  const error=await missing.text();
+  expect(error).toContain('<html lang="en">');
+  expect(error).toContain('href="/">Go to start');
+  expect(await foreign.text()).toBe(error);
+  expect(await anonymous.text()).toBe(error);
   await db.prepare("UPDATE messages SET raw_key='ephemeral/ten_a/sample.eml' WHERE tenant_id='ten_a' AND id='msg_a'").run();
   expect((await browser.hit('/console/messages/msg_a/raw')).status).toBe(404);
 });
@@ -282,6 +352,7 @@ it('fences manual thread changes and records the human reason in audit',async()=
   expect(await db.prepare("SELECT state,version,fence,lease_owner FROM threads WHERE tenant_id='ten_a' AND id='thr_a'").first())
     .toMatchObject({state:'triaged',version:3,fence:4,lease_owner:null});
   expect((await browser.hit('/console/threads/thr_a',{action:'close',version:'3',reason:'Done'})).status).toBe(303);
+  expect(await (await browser.hit('/console/threads/thr_a')).text()).not.toContain('value="close"');
   expect(await db.prepare("SELECT actor,detail FROM audit_log WHERE tenant_id='ten_a' AND action='thread.close'").first())
     .toMatchObject({actor:'human:usr_a',detail:'{"reason":"Done"}'});
 });

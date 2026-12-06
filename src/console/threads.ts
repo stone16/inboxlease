@@ -1,5 +1,5 @@
 import { cleanHeader } from '../shared/safety';
-import { csrfField,html } from './html';
+import { csrfField,envelope,html } from './html';
 
 export async function threads(db:D1Database,tenant:string,base:string,url:URL,csrf:string,threadId?:string) {
   const param=(name:string)=>url.searchParams.get(name)?.slice(0,254) || null;
@@ -27,21 +27,41 @@ export async function threads(db:D1Database,tenant:string,base:string,url:URL,cs
   const activity=threadId ? await db.prepare(`SELECT id,received_at AS at,'inbound' AS kind FROM messages WHERE tenant_id=?1 AND thread_id=?2
     UNION ALL SELECT id,created_at,status FROM outbound WHERE tenant_id=?1 AND thread_id=?2 ORDER BY at DESC LIMIT 100`)
     .bind(tenant,threadId).all<{id:string;at:number;kind:string}>() : null;
-  return html`<form method="get" action="${base}/threads">
-    ${['domain','state','agent','q','after'].map((key)=>html`<label>${key} <input name="${key}" value="${param(key) ?? ''}" ${key==='after'?'type=date':''}></label>`)}
-    <button>Search</button></form><div class="grid"><div class="scroll"><table><thead><tr><th>Subject</th><th>Domain</th><th>State</th><th>Agent</th></tr></thead>
-    <tbody>${results.map(row=>html`<tr><td><a href="${base}/threads/${row.id}">${row.subject}</a><br><code>${row.counterparty}</code></td>
-    <td>${row.name}</td><td>${row.state}</td><td>${row.last_actor}</td></tr>`)}</tbody></table>
-    ${threadId ? html`<form method="post" action="${base}/threads/${threadId}">${csrfField(csrf)}
-      <input type="hidden" name="version" value="${results[0].version}">
-      <label>Reason <input name="reason" required maxlength="500"></label>
-      ${results[0].state==='claimed' ? html`<button name="action" value="force_release">Force release</button>` : ""}
-      <button name="action" value="close">Close thread</button></form>` : ""}
-    ${activity ? html`<h2>Messages and sends</h2><ul>${activity.results.map(row=>html`<li>${new Date(row.at*1000).toISOString()} ·
-    ${row.kind==='inbound' ? html`<a href="${base}/messages/${row.id}">${row.id}</a>` : html`<code>${row.id}</code> · ${row.kind}`}</li>`)}</ul>` : ''}
-    </div><section class="scroll"><h2>Audit timeline</h2><table><thead><tr><th>UTC</th><th>Actor</th><th>Action</th></tr></thead>
-    <tbody>${audit.results.map(row=>html`<tr><td>${new Date(Number(row.at)*1000).toISOString()}</td><td>${row.actor}</td><td>${row.action}
-    ${row.thread_id ? html`<a href="${base}/threads/${row.thread_id}">Thread</a>` : ''}</td></tr>`)}</tbody></table></section></div>`;
+  const [detail]=results;
+  const labels=[['domain','Domain'],['state','State'],['agent','Agent'],['q','Search terms'],['after','Updated on or after']];
+  const filtered=bindings.slice(1).some(value=>value!==null);
+  return html`${threadId ? html`<section><h2>${detail.subject}</h2>
+    <p><span class="stamp neutral">${detail.state}</span></p>
+    <dl><dt>Domain</dt><dd>${detail.name}</dd><dt>Counterparty</dt><dd><code>${detail.counterparty}</code></dd>
+    <dt>Last actor</dt><dd><code>${detail.last_actor}</code></dd></dl></section>`
+    : html`<form method="get" action="${base}/threads">
+      ${labels.map(([key,label])=>html`<label>${label} <input name="${key}" value="${param(key) ?? ''}" type="${key==='after'?'date':'text'}"></label>`)}
+      <button>Search</button></form>`}
+    <div class="grid"><section>
+    ${threadId ? html`${!['resolved','ignored'].includes(detail.state) ? html`
+      <form class="decision" method="post" action="${base}/threads/${threadId}">${csrfField(csrf)}
+        <input type="hidden" name="version" value="${detail.version}">
+        <label>Reason <input name="reason" required maxlength="500"></label>
+        ${detail.state==='claimed' ? html`<p>Ends the current lease.</p><button name="action" value="force_release">Force release</button>` : ''}
+        <p>Close works only when no draft for this thread is held, queued, sending or unknown.</p>
+        <button class="danger" name="action" value="close">Close thread</button>
+      </form>` : ''}
+      <h2>Messages and sends</h2>${activity?.results.length ? html`<ul>${activity.results.map(row=>html`<li><code>${new Date(row.at*1000).toISOString()}</code> ·
+        ${row.kind==='inbound' ? html`<a href="${base}/messages/${row.id}">${row.id}</a>` : html`<code>${row.id}</code> · ${row.kind}`}</li>`)}</ul>`
+        : html`<p>No messages or sends.</p>`}`
+      : results.length ? html`<h2>Threads</h2><table role="table"><thead><tr><th>Subject</th><th>Domain</th><th>State</th><th>Agent</th></tr></thead>
+        <tbody>${results.map(row=>html`<tr><td data-label="Subject"><div><a href="${base}/threads/${row.id}">${row.subject}</a><br><code>${row.counterparty}</code></div></td>
+          <td data-label="Domain">${row.name}</td><td data-label="State"><span class="stamp neutral">${row.state}</span></td>
+          <td data-label="Agent"><code>${row.last_actor}</code></td></tr>`)}</tbody></table>
+        ${results.length===100 ? html`<p>Up to 100 threads shown.</p>` : ''}`
+      : filtered ? html`<p>No threads match these filters.</p><a href="${base}/threads">Clear filters</a>` : html`<p>No threads.</p>`}
+    </section><section><h2>Audit timeline</h2>
+    ${audit.results.length ? html`<table role="table"><thead><tr><th>UTC</th><th>Actor</th><th>Action</th></tr></thead>
+      <tbody>${audit.results.map(row=>html`<tr><td data-label="UTC"><code>${new Date(Number(row.at)*1000).toISOString()}</code></td>
+      <td data-label="Actor"><code>${row.actor}</code></td><td data-label="Action"><div>${row.action}
+      ${row.thread_id ? html`<a href="${base}/threads/${row.thread_id}">Thread</a>` : ''}</div></td></tr>`)}</tbody></table>
+      ${audit.results.length===100 ? html`<p>Up to 100 audit entries shown.</p>` : ''}` : html`<p>No audit entries.</p>`}
+    </section></div>`;
 }
 
 export async function message(env:{DB:D1Database;MAIL:R2Bucket},tenant:string,base:string,id:string,raw:boolean) {
@@ -59,7 +79,7 @@ export async function message(env:{DB:D1Database;MAIL:R2Bucket},tenant:string,ba
     return new Response(object.body,{headers:{'Content-Type':'application/octet-stream',
       'Content-Disposition':"attachment; filename=\"message.eml\"; filename*=UTF-8''"+encoded}});
   }
-  return html`<p><a href="${base}/threads/${row.thread_id}">Thread</a> · ${row.parse_status}</p>
+  return html`<p><a href="${base}/threads/${row.thread_id}">Thread</a> ${row.parse_status==='ok'?'':html`<span class="stamp attention">${row.parse_status}</span>`}</p>
     <dl><dt>From</dt><dd>${row.from_name} &lt;${row.from_addr}&gt;</dd><dt>Subject</dt><dd>${row.subject}</dd></dl>
-    <pre>${row.body_text}</pre>${allowed ? html`<a href="${base}/messages/${row.id}/raw">Download .eml</a>` : ''}`;
+    ${row.body_text ? envelope(String(row.body_text)) : html`<p>No text body.</p>`}${allowed ? html`<a href="${base}/messages/${row.id}/raw">Download .eml</a>` : ''}`;
 }
