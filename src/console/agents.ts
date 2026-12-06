@@ -86,6 +86,6 @@ export async function agents(env:Env,member:Member,csrf:string,secret?:{label:st
     ${events.map(event=>html`<label><input name="event" type="checkbox" value="${event}">${event}</label>`)}
     <button name="action" value="register">Register webhook</button></form>
     <p>Disabling a webhook stops deliveries to its URL.</p><table class="agents-table" role="table"><thead><tr role="row"><th role="columnheader">Endpoint</th><th role="columnheader">Events</th><th role="columnheader">Dead</th><th role="columnheader">Action</th></tr></thead>
-    <tbody>${hooks.results.map(row=>html`<tr role="row"><td role="cell" data-label="Endpoint"><code>${row.url}</code></td><td role="cell" data-label="Events">${row.events}</td><td role="cell" class="fixed-cell" data-label="Dead">${row.dead}</td>
+    <tbody>${hooks.results.map(row=>html`<tr role="row"><td role="cell" data-label="Endpoint"><code>${row.url}</code></td><td role="cell" data-label="Events"><code>${row.events}</code></td><td role="cell" class="fixed-cell" data-label="Dead">${row.dead}</td>
     <td role="cell" data-label="Action">${row.active ? action('disable',String(row.id)) : 'Disabled'}</td></tr>`)}</tbody></table></section></div>${snippets(env.API_HOST)}`;
 }

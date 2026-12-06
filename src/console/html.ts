@@ -11,7 +11,7 @@ html{scroll-padding-block:16px}
 .skip{position:absolute;clip-path:inset(50%);z-index:1;background:var(--il-card);padding:6px 12px}
 .skip:focus{clip-path:none;inset:8px auto auto 16px}
 .session{margin-inline-start:auto}.session summary{margin:0}.session form{margin-top:8px}
-body{margin:0;font:14px/20px system-ui,-apple-system,"Segoe UI","PingFang SC","Hiragino Sans","Noto Sans CJK SC",sans-serif;color:var(--il-ink);background:var(--il-bg);overflow-wrap:anywhere}
+body{margin:0;font:14px/20px system-ui,-apple-system,"Segoe UI","PingFang SC","Hiragino Sans","Noto Sans CJK SC",sans-serif;color:var(--il-ink);background:var(--il-bg);overflow-wrap:break-word}
 header,nav,main{max-width:1280px;margin-inline:auto;padding:12px 16px}header,nav{border-bottom:1px solid var(--il-line)}
 header{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px}header form{margin:0 auto 0 0}
 nav{display:flex;flex-wrap:wrap;gap:8px 16px}a{color:inherit;text-underline-offset:3px;display:inline-block;min-height:24px;padding-block:2px}
@@ -41,6 +41,9 @@ pre,code,.tab{font:13px/20px ui-monospace,"SF Mono",Menlo,Consolas,"Noto Sans Mo
 .envelope .tab{background:var(--il-warning);color:var(--il-card)}
 .stamp{display:inline-block;padding:2px 6px;border-radius:4px;margin-block:2px;font-size:12px;line-height:16px}
 .stamp code{font-size:12px;line-height:16px}.neutral{color:var(--il-meta);background:var(--il-muted)}.risk{color:var(--il-risk);background:var(--il-risk-bg)}.attention{color:var(--il-warning);background:var(--il-warning-bg)}
+.filters{display:grid;grid-template-columns:repeat(5,minmax(0,1fr)) auto;gap:8px 12px;align-items:end;margin-bottom:16px}
+.filters label{margin:0}.filters input{width:100%;min-width:0}
+td:is([data-label=Domain],[data-label=Subject]),.agents-table td[data-label=Agent]{overflow-wrap:anywhere}
 label{display:block;margin:6px 0}label:has(input[type=checkbox]){min-height:24px}
 input,select,button,textarea{font:inherit;color:inherit;background:var(--il-card);border:1px solid var(--il-input);border-radius:4px;max-width:100%}
 input:not([type=checkbox],[type=hidden]),select,textarea{display:block;min-height:36px;padding:6px 8px;margin-top:4px}
@@ -53,15 +56,16 @@ button.danger,.problem h1{color:var(--il-risk)}
 :focus-visible{outline:2px solid var(--il-primary);outline-offset:2px}
 :user-invalid{background:var(--il-risk-bg)}.decision{border-top:1px solid var(--il-line);margin-top:12px;padding-block:8px}
 .decision-actions{display:flex;flex-wrap:wrap;gap:8px;margin-block-start:8px}
-.agents-table th,.agents-table .fixed-cell{white-space:nowrap;overflow-wrap:normal}
+.agents-table th,.agents-table .fixed-cell,.agents-table button{white-space:nowrap;overflow-wrap:normal}
 .agents-table form{margin:0}
 .original:not([open]){background:var(--il-card);border:1px solid var(--il-input);border-radius:4px;padding:2px 8px}
 .original>summary{margin-top:0}
 summary{min-height:24px;cursor:pointer;margin-top:8px}
 .copy{user-select:all;border:1px solid var(--il-line);padding:8px}.secret .copy{border:0;padding:0}
 dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px}dt{color:var(--il-meta)}dd{margin:0;min-width:0}
-@media(max-width:1023px){.grid,.queue{grid-template-columns:minmax(0,1fr)}.decision button,.decision .btn-secondary{min-height:44px}}
+@media(max-width:1023px){.filters{grid-template-columns:repeat(3,minmax(0,1fr))}.grid,.queue{grid-template-columns:minmax(0,1fr)}.decision button,.decision .btn-secondary{min-height:44px}}
 @media(max-width:639px){
+  .filters{grid-template-columns:minmax(0,1fr)}
   header{padding-block:6px}nav{padding-block:0;gap:4px 14px}nav a{display:grid;align-items:center;min-height:44px}
   main{padding-block:12px}h1{margin-bottom:6px}
   input,select,textarea{font-size:16px}

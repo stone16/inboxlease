@@ -34,7 +34,7 @@ export async function threads(db:D1Database,tenant:string,base:string,url:URL,cs
     <p><span class="stamp neutral">${displayWord(detail.state)}</span></p>
     <dl><dt>Domain</dt><dd>${detail.name}</dd><dt>Counterparty</dt><dd><code>${detail.counterparty}</code></dd>
     <dt>Last actor</dt><dd><code>${detail.last_actor}</code></dd></dl></section>`
-    : html`<form method="get" action="${base}/threads">
+    : html`<form class="filters" method="get" action="${base}/threads">
       ${labels.map(([key,label])=>html`<label>${label} <input name="${key}" value="${param(key) ?? ''}" type="${key==='after'?'date':'text'}"></label>`)}
       <button>Search</button></form>`}
     <div class="grid"><section>
