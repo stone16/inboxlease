@@ -1,7 +1,7 @@
 import type { Member } from '../auth/identity';
 import type { Env } from '../shared/tenancy';
 import { tenantLimits } from '../core/quota';
-import { csrfField,envelope,html } from './html';
+import { csrfField,displayWord,envelope,html } from './html';
 
 export async function usage(db:D1Database,tenant:string) {
   const limits=await tenantLimits(db,tenant);
@@ -14,9 +14,10 @@ export async function usage(db:D1Database,tenant:string) {
     (SELECT count(*) FROM webhooks WHERE tenant_id=?1 AND active=1) webhooks`).bind(tenant,limits.month).first<Record<string,number>>();
   const cells=[['Domains',row?.domains,limits.domains],['Leases',row?.leases,limits.leases],['Outbound/month',row?.outbound,limits.outboundMonth],
     ['Inbound/month',row?.inbound,limits.inboundMonth],['Tokens',row?.tokens,limits.tokens],['Webhooks',row?.webhooks,limits.webhooks]];
-  return html`<p><strong>${limits.plan==='self_hosted'?'Self-hosted':limits.plan}</strong>${cells.map(([name,count,max])=>html` · <code>${name} ${count} / ${max ?? 'no limit'}</code>`)}</p>`;
+  return html`<p><strong>${limits.plan==='self_hosted'?'Self-hosted':displayWord(limits.plan)}</strong>${cells.map(([name,count,max])=>html` · <code>${name} ${count} / ${max ?? 'no limit'}</code>`)}</p>`;
 }
 
+// Risk tones also govern queue order in the SQL below.
 const policy:Record<string,[string,string]> = {
   FIRST_CONTACT:['risk','First contact'],
   TAINTED:['risk','Tainted sender'],
@@ -31,7 +32,7 @@ const stamps=(value:string|number)=>reasons(value).map(code=>{
   return html`<span class="stamp ${tone}">${label} <code>${code}</code></span> `;
 });
 const status=(value:string|number)=>value==='unknown'
-  ? html`<span class="stamp risk">Send outcome unknown <code>unknown</code></span>`
+  ? html`<span class="stamp risk">Send outcome unknown</span>`
   : html`<span class="stamp neutral">Held</span>`;
 
 export async function queue(env:Env,m:Member,url:URL,csrf:string) {
@@ -63,43 +64,48 @@ export async function queue(env:Env,m:Member,url:URL,csrf:string) {
     const fields=html`${csrfField(csrf)}<input type="hidden" name="id" value="${selected.id}">
       <input type="hidden" name="version" value="${selected.version}">`;
     const note=html`<label>Note (optional) <input name="note" maxlength="500"></label>`;
-    const requiredNote=html`<label>Reason <input name="note" required maxlength="500"></label>`;
+    const requiredNote=html`<label>Note (required) <input name="note" required maxlength="500"></label>`;
     const reviewed=reasons(selected.policy_reasons).includes('NEW_INBOUND')
       ? html`<label><input type="checkbox" name="reviewed" value="yes" required> I reviewed the new inbound message</label>` : '';
-    review=html`<section id="review" tabindex="-1"><h2>${selected.subject}</h2>
+    const draft=html`<section class="draft" aria-label="Agent draft"><span class="tab">Agent draft · ${selected.created_by}</span><pre>${selected.body_text}</pre></section>`;
+    const deliveryMeta=html`<dl class="review-meta">
+      <div><dt>Created (UTC)</dt><dd><code>${new Date(Number(selected.created_at)*1000).toISOString()}</code></dd></div>
+      <div><dt>X-Gateway-Ref</dt><dd><code>${selected.id}</code></dd></div></dl>`;
+    review=html`<section id="review" tabindex="-1"><div class="review-heading"><h2>${selected.subject}</h2>
+      <a href="#queue-list">Queue list (${rows.results.length})</a></div>
       <p>${status(selected.status)} ${stamps(selected.policy_reasons)}</p>
-      <dl><dt>Recipient</dt><dd><code>${selected.to_addr}</code></dd>
-        <dt>Created (UTC)</dt><dd><code>${new Date(Number(selected.created_at)*1000).toISOString()}</code></dd>
-        <dt>X-Gateway-Ref</dt><dd><code>${selected.id}</code></dd></dl>
-      ${recent ? html`<a href="/t/${m.slug}/console/messages/${recent.id}">Latest inbound</a>
-        ${envelope(recent.body_text,html`<details><summary>Authentication and flags</summary><pre>${recent.entities}</pre></details>`)}` : ''}
-      <section class="draft" aria-label="Agent draft"><span class="tab">Agent draft · ${selected.created_by}</span><pre>${selected.body_text}</pre></section>
+      <dl class="review-meta recipient"><div><dt>Recipient</dt><dd><code>${selected.to_addr}</code></dd></div></dl>
+      ${unknown ? deliveryMeta : ''}
+      ${recent ? envelope(recent.body_text,html`<details><summary>Authentication and flags</summary><pre>${recent.entities}</pre></details>`,
+        '/t/'+m.slug+'/console/messages/'+recent.id) : ''}
+      ${edit ? '' : draft}
       ${unknown ? html`<p>Match UTC time, recipient, subject and reference in the Cloudflare Activity log. Keep Unknown when the result is ambiguous.</p>
         <form class="decision" method="post" action="${action}">${fields}${note}
-          <p>Records that you confirmed it was sent.</p><button name="decision" value="confirm_sent">Confirmed sent</button></form>
+          <p>Records that you confirmed it was sent.</p><button name="decision" value="confirm_sent" accesskey="s">Confirmed sent</button></form>
         <form class="decision" method="post" action="${action}">${fields}
           <label><input type="checkbox" name="unsent" value="yes" required> I verified no send occurred</label>${note}
-          <p>Requeues it for sending.</p><button name="decision" value="retry">Retry confirmed unsent</button></form>
+          <p>Requeues it for sending.</p><button name="decision" value="retry" accesskey="d">Retry confirmed unsent</button></form>
         <form class="decision" method="post" action="${action}">${fields}${requiredNote}
-          <p>Stops processing this item.</p><button class="danger" name="decision" value="void">Void</button></form>` : html`
+          <p>Stops processing this item.</p><button class="danger" name="decision" value="void" accesskey="v">Void</button></form>` : html`
         <form class="decision" method="post" action="${action}">${fields}
-          ${edit ? html`<label>Edited draft<textarea name="body" required maxlength="32768" rows="7">
-${selected.body_text}</textarea></label>` : ''}
-          ${reviewed}${note}<button class="primary" name="decision" value="${edit?'edit':'approve'}">${edit?'Approve edited draft':'Approve for sending'}</button>
-          ${edit ? html`<a href="${itemLink(selected.id)}#review">Cancel</a>`
-            : html`<a href="${itemLink(selected.id)}&edit=1#review">Edit draft</a>`}</form>
+          ${edit ? html`<label>Edited draft (required)<textarea name="body" required maxlength="32768" rows="4">
+${selected.body_text}</textarea></label><details class="original"><summary>View original agent draft</summary>${draft}</details>` : ''}
+          ${reviewed}<details><summary>Note (optional)</summary>${note}</details>
+          <div class="decision-actions"><button class="primary" name="decision" value="${edit?'edit':'approve'}" accesskey="${edit?'e':'a'}">${edit?'Approve edited draft':'Approve for sending'}</button>
+          ${edit ? html`<a class="btn-secondary" href="${itemLink(selected.id)}#review">Cancel</a>`
+            : html`<a class="btn-secondary" href="${itemLink(selected.id)}&edit=1#review">Edit draft</a>`}</div></form>
         ${!edit ? html`<form class="decision" method="post" action="${action}">${fields}${requiredNote}
-          <button class="danger" name="decision" value="reject">Reject draft</button></form>` : ''}`}
+          <button class="danger" name="decision" value="reject" accesskey="r">Reject draft</button></form>` : ''}${deliveryMeta}`}
     </section>`;
   } else if (open!==null) {
     review=html`<section id="review" tabindex="-1"><h2>Item unavailable</h2>
       <p>This item is not in the current queue.</p><a href="${action}">Back to the queue</a></section>`;
   }
-  return html`${await usage(env.DB,tenant)}<p>Held ${stats?.held} · Unknown ${stats?.unknown} · Failed ${stats?.failed} · Parse degraded ${stats?.deferred} · Dead webhooks ${stats?.dead} · Inbound fuses ${stats?.fuse}</p>
-    <div class="grid queue">${open!==null?review:''}<section class="queue-list"><h2>Waiting for review</h2>
+  return html`<div class="grid queue">${review}<section class="queue-list" id="queue-list" tabindex="-1"><h2>Waiting for review</h2>
     ${rows.results.length ? html`<ul>${rows.results.map(row=>html`<li><a href="${itemLink(row.id)}#review" ${row===selected?html`aria-current="true"`:''}>
       ${status(row.status)} <strong>${row.subject}</strong><br><code>${row.to_addr}</code><br>
       ${row.name} · <code>${row.created_by}</code><br>${stamps(row.policy_reasons)}</a></li>`)}</ul>
       ${rows.results.length===100 ? html`<p>Up to 100 drafts shown.</p>` : ''}`
-      : html`<p>Nothing is waiting for approval.</p>`}</section>${open===null?review:''}</div>`;
+      : html`<p>Nothing is waiting for approval.</p>`}</section></div>
+    <details class="telemetry"><summary>Workspace limits and queue health</summary>${await usage(env.DB,tenant)}<p>Held ${stats?.held} · Unknown ${stats?.unknown} · Failed ${stats?.failed} · Parse degraded ${stats?.deferred} · Dead webhooks ${stats?.dead} · Inbound fuses ${stats?.fuse}</p></details>`;
 }

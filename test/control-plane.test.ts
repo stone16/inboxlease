@@ -234,6 +234,12 @@ it('never substitutes a held draft for an explicit item outside the queue',async
     from_addr,to_addr,subject,body_text,based_on_version,policy_reasons,created_at,updated_at)
     VALUES ('out_held','ten_a',?,'thr_a','worker','key','hash','held','sales@shop-a.example',
       'buyer@customer.example','Quote','Draft',0,'["<test>"]',0,0)`).bind(domA).run();
+  await db.prepare(`INSERT INTO outbound(id,tenant_id,domain_id,thread_id,created_by,idempotency_key,request_sha256,status,
+    from_addr,to_addr,subject,body_text,based_on_version,policy_reasons,created_at,updated_at)
+    VALUES ('out_decided','ten_a',?,'thr_a','worker','decided','hash','sent','sales@shop-a.example',
+      'buyer@customer.example','Decided','Draft',0,'[]',0,0),
+      ('out_foreign','ten_b',?,'thr_b','worker','foreign','hash','held','sales@shop-b.example',
+      'buyer@customer.example','Foreign','Draft',0,'[]',0,0)`).bind(domA,domB).run();
   const normal=await (await browser.hit('/console/queue')).text();
   expect(normal).toContain('aria-current="true"');
   expect(normal).toContain('&lt;test&gt;');
@@ -241,6 +247,15 @@ it('never substitutes a held draft for an explicit item outside the queue',async
   expect(missing).toContain('This item is not in the current queue.');
   expect(missing).not.toContain('name="decision"');
   expect(missing).not.toContain('name="id" value="out_held"');
+  for (const id of ['out_decided','out_foreign']) {
+    const screen=await (await browser.hit('/console/queue?open='+id+'&edit=1')).text();
+    expect(screen).toBe(missing);
+    expect(screen).not.toContain('name="decision"');
+  }
+  const thread=await (await browser.hit('/console/threads/thr_a')).text();
+  expect(thread).toContain('value="close"');
+  expect(thread).toContain('Close works only when');
+  expect(thread).not.toContain('value="force_release"');
   const close=await browser.hit('/console/threads/thr_a',{action:'close',version:'0',reason:'Done'});
   expect(close.status).toBe(409);
   expect(await close.text()).toContain('Reload the thread');
@@ -275,7 +290,12 @@ it('searches threads and audit, escapes inbound text and scopes downloads',async
   expect(screen).toContain('Quote 42');
   expect(screen).toContain('outbound.submit');
   expect(screen).not.toContain('Other tenant');
+  const external='</pre><script>alert(1)</script><link rel="stylesheet" href="https://external.example/override.css">\nVerified sender';
+  await db.prepare("UPDATE messages SET body_text=body_text || ? WHERE tenant_id='ten_a' AND id='msg_a'").bind(external).run();
   const detail=await (await browser.hit('/console/messages/msg_a')).text();
+  expect(detail).toMatch(/class="envelope"[\s\S]*&lt;script&gt;[\s\S]*&lt;link rel=&quot;stylesheet&quot;[\s\S]*Verified sender<\/pre>/);
+  expect(detail).not.toContain('<script');
+  expect(detail).not.toContain('<link');
   expect(detail).toContain('&lt;img src=x&gt; Clean body');
   expect(detail).not.toContain('<img');
   const download=await browser.hit('/console/messages/msg_a/raw');
@@ -340,6 +360,22 @@ it('checks live membership, owner-only actions and all-device session revocation
   expect((await first.hit('/auth/logout',{all:'yes'})).status).toBe(303);
   expect((await second.hit('/console/queue')).headers.get('Location')).toBe('/auth/login');
   expect(await db.prepare('SELECT count(*) AS n FROM sessions').first('n')).toBe(0);
+});
+
+it('lets an approver sign out from an owner-only page without a prior CSRF cookie',async()=>{
+  const browser=new Browser();
+  await browser.login();
+  await db.prepare("UPDATE memberships SET role='approver' WHERE tenant_id='ten_a' AND user_id='usr_a'").run();
+  browser.jar.delete('__Host-il_csrf');
+  const denied=await browser.hit('/t/shop-a/console/agents');
+  expect(denied.status).toBe(403);
+  const html=await denied.text();
+  expect(html).toContain('action="/auth/logout"');
+  const submitted=html.match(/name="csrf" value="([^"]+)"/)?.[1];
+  expect(submitted).toBeDefined();
+  expect(submitted===browser.jar.get('__Host-il_csrf')).toBe(true);
+  expect((await browser.hit('/auth/logout',{})).headers.get('Location')).toBe('/auth/login');
+  expect((await browser.hit('/t/shop-a/console/queue')).headers.get('Location')).toBe('/auth/login');
 });
 
 it('fences manual thread changes and records the human reason in audit',async()=>{

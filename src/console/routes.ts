@@ -5,7 +5,7 @@ import { decideOutbound,manageThread } from '../core/state';
 import { dispatchOne } from '../engine/outbound/dispatch';
 import { ToolError,type Env } from '../shared/tenancy';
 import { agents,agentAction } from './agents';
-import { csrfField,html,page,problem,redirect } from './html';
+import { csrfField,displayWord,html,page,problem,redirect } from './html';
 import { queue } from './queue';
 import { message,threads } from './threads';
 
@@ -26,8 +26,8 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
   const csrf=existing && tokenPattern.test(existing) ? existing : randomToken();
   const form=request.method==='POST' ? await checkedForm(request,env) : null;
   if (request.method==='POST' && !form) return problem(403,'Forbidden','This form could not be verified. Reload the page and try again.');
-  const show=async (...args:Parameters<typeof page>)=>{
-    const response=await page(...args);
+  const show=async (result:Response|Promise<Response>)=>{
+    const response=await result;
     if (existing!==csrf) response.headers.append('Set-Cookie',setCookie(csrfCookie,csrf,3600));
     return response;
   };
@@ -36,12 +36,12 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
       const prior=cookie(request,loginCookie);
       const binding=prior && tokenPattern.test(prior) ? prior : randomToken();
       await requestLink(env,ctx,form.get('email') ?? '',request.headers.get('CF-Connecting-IP') ?? '',binding);
-      const response=await show('Check your inbox',html`<p>If your address is eligible, you will receive a sign-in link.</p>`,csrf);
+      const response=await show(page('Check your inbox',html`<p>If your address is eligible, you will receive a sign-in link.</p>`,csrf));
       response.headers.append('Set-Cookie',setCookie(loginCookie,binding,900));
       return response;
     }
-    return show('Sign in',html`<p>Sign-in links work once, for 15 minutes, in the browser that requested them.</p><form action="/auth/login" method="post">${csrfField(csrf)}
-      <label>Email <input name="email" type="email" required maxlength="254" autocomplete="email"></label><button class="primary">Send sign-in link</button></form>`,csrf);
+    return show(page('Sign in',html`<p>Sign-in links work once, for 15 minutes, in the browser that requested them.</p><form action="/auth/login" method="post">${csrfField(csrf)}
+      <label>Email <input name="email" type="email" required maxlength="254" autocomplete="email"></label><button class="primary">Send sign-in link</button></form>`,csrf));
   }
   if (path==='/auth/verify') {
     const binding=cookie(request,loginCookie) ?? '';
@@ -58,8 +58,8 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
     const email=await inspectLink(env,token,binding);
     if (!email) return missing();
     const [local,domain]=email.split('@');
-    return show('Confirm sign-in',html`<p>${local[0]}***@${domain}</p><form action="/auth/verify" method="post">
-      ${csrfField(csrf)}<input type="hidden" name="token" value="${token}"><button class="primary">Confirm sign-in</button></form>`,csrf);
+    return show(page('Confirm sign-in',html`<p>${local[0]}***@${domain}</p><form action="/auth/verify" method="post">
+      ${csrfField(csrf)}<input type="hidden" name="token" value="${token}"><button class="primary">Confirm sign-in</button></form>`,csrf));
   }
   if (path==='/auth/logout' && form) {
     const response=redirect('/auth/login');
@@ -75,14 +75,16 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
   if (!choices.length) return missing();
   if ((!route || !slug) && choices.length>1) {
     if (form || route?.[2]) return missing();
-    return show('Choose a workspace',html`<ul>${choices.map(choice=>html`<li><a href="/t/${choice.slug}/console/queue">${choice.slug}</a> · ${choice.role}</li>`)}</ul>${choices.length===100?html`<p>Up to 100 workspaces shown.</p>`:''}`,csrf);
+    return show(page('Choose a workspace',html`<ul>${choices.map(choice=>html`<li><a href="/t/${choice.slug}/console/queue">${choice.slug}</a> · ${choice.role}</li>`)}</ul>${choices.length===100?html`<p>Up to 100 workspaces shown.</p>`:''}`,csrf));
   }
   const member=slug ? choices.find(choice=>choice.slug===slug) : choices[0];
   if (!member) return missing();
   const base='/t/'+member.slug+'/console';
   const area=route?.[2] || 'queue';
-  const ownerOnly=()=>problem(403,'Forbidden','Only workspace owners can open this page.',base+'/queue','Back to queue',csrf,member,magic);
-  const render=(title:string,body:Parameters<typeof page>[1])=>show(title,body,csrf,member,magic);
+  const fail=(status:number,title:string,copy:string,back:string,link:string,code?:string)=>
+    show(problem(status,title,copy,back,link,csrf,member,magic,code));
+  const ownerOnly=()=>fail(403,'Forbidden','Only workspace owners can open this page.',base+'/queue','Back to queue');
+  const render=(title:string,body:Parameters<typeof page>[1])=>show(page(title,body,csrf,member,magic));
   if (!route) return form ? missing() : redirect(base+'/queue');
 
   try {
@@ -140,8 +142,8 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
           .bind(member.tenant_id).all<{name:string;status:string;auto_send:number}>(),
         env.DB.prepare(`SELECT 1 FROM domains WHERE tenant_id=? AND status='active' LIMIT 1`).bind(member.tenant_id).first(),
       ]);
-      return render('Domains',html`<table role="table"><thead><tr><th>Domain</th><th>Status</th><th>Auto-send</th></tr></thead>
-        <tbody>${domains.results.map(row=>html`<tr><td data-label="Domain">${row.name}</td><td data-label="Status"><span class="stamp neutral">${row.status}</span></td><td data-label="Auto-send">${row.auto_send?'On':'Off'}</td></tr>`)}</tbody></table>
+      return render('Domains',html`<table role="table"><thead><tr role="row"><th role="columnheader">Domain</th><th role="columnheader">Status</th><th role="columnheader">Auto-send</th></tr></thead>
+        <tbody>${domains.results.map(row=>html`<tr role="row"><td role="cell" data-label="Domain">${row.name}</td><td role="cell" data-label="Status"><span class="stamp neutral">${displayWord(row.status)}</span></td><td role="cell" data-label="Auto-send">${row.auto_send?'On':'Off'}</td></tr>`)}</tbody></table>
         ${active ? '' : html`<p>This workspace has no active mail domains. A service administrator can configure one.</p>`}
         <p>Configure one SPF record, DKIM and DMARC. Use SPF <code>-all</code> for receive-only domains.</p>`);
     }
@@ -153,7 +155,7 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
     const destination=thread?'thread':area==='agents'?'agent access':'queue';
     const link='Back to '+destination;
     if (error.code==='STALE_CONTEXT') {
-      return problem(409,'Action unavailable',`This action could not be applied. Reload the ${destination} to review its current state.`,back,link,csrf,member,magic);
+      return fail(409,'Action unavailable',`This action could not be applied. Reload the ${destination} to review its current state.`,back,link);
     }
     const metric=error.details.metric;
     const copy:Record<string,string>={
@@ -169,7 +171,7 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
       copy.QUOTA_EXCEEDED=`This workspace has reached its active ${metric==='tokens'?'token':'webhook'} limit. Check the quotas on this page.`;
     }
     const detail=Object.hasOwn(copy,error.code) ? copy[error.code] : undefined;
-    return problem(400,'Action unavailable',detail ?? 'The request could not be applied.',back,link,csrf,member,magic,detail?undefined:error.code);
+    return fail(400,'Action unavailable',detail ?? 'The request could not be applied.',back,link,detail?undefined:error.code);
   }
   return missing();
 }
