@@ -3,6 +3,7 @@ import { applyD1Migrations } from 'cloudflare:test';
 import { beforeEach,expect,it,vi } from 'vitest';
 import { exportJWK,generateKeyPair,SignJWT } from 'jose';
 import worker from '../src/index';
+import { inbound } from '../src/engine/inbound/handler';
 import { activateDomain } from '../src/core/quota';
 import { addMember } from '../scripts/member';
 import { id,sha256 } from '../src/shared/safety';
@@ -205,6 +206,11 @@ it('approves, edits, rejects and reconciles unknown sends through the queue',asy
     expect(html).toContain('<dt>X-Gateway-Ref</dt><dd><code>'+out);
     expect(html).toContain('class="envelope"');
     expect(html).toContain('TAINTED');
+    if (status==='unknown') {
+      expect(html).toContain('<dt>Draft created (UTC)</dt>');
+      expect(html).toContain('Match X-Gateway-Ref (if available), recipient and subject in the Cloudflare Activity log.');
+      expect(html).not.toContain('Match UTC time');
+    }
     if (decision==='edit') {
       expect(html).toContain('name="reviewed" value="yes" required');
       expect(html).not.toContain('name="body"');
@@ -224,6 +230,44 @@ it('approves, edits, rejects and reconciles unknown sends through the queue',asy
       expect(await db.prepare("SELECT original_body,body_text FROM outbound WHERE tenant_id='ten_a' AND id=?").bind(out).first())
         .toMatchObject({original_body:'Original',body_text:'Edited'});
     }
+  }
+});
+
+it('keeps the original draft available after edited approvals are held again',async()=>{
+  const config={...base,MAX_GLOBAL_SENDS_PER_DAY:'0'};
+  const browser=new Browser(config);
+  await browser.login();
+  const out=id('out');
+  await db.prepare("UPDATE messages SET rfc_message_id=? WHERE tenant_id=? AND id=?")
+    .bind('<original@customer.example>','ten_a','msg_a').run();
+  await db.prepare(`INSERT INTO outbound(id,tenant_id,domain_id,thread_id,created_by,idempotency_key,request_sha256,status,
+    from_addr,to_addr,subject,body_text,based_on_version,created_at,updated_at)
+    VALUES (?1,'ten_a',?2,'thr_a','worker',?1,'hash','held','sales@shop-a.example','buyer@customer.example','Re: Quote',?3,0,0,0)`)
+    .bind(out,domA,'<original>').run();
+
+  for (const [version,current] of [[0,'<first edit>'],[2,'<second edit>']] as const) {
+    const path='/console/queue?open='+out;
+    expect((await browser.hit('/console/queue',{id:out,version:String(version),decision:'edit',body:current,reviewed:'yes'})).status).toBe(303);
+    const raw=new TextEncoder().encode([
+      'From: buyer@customer.example','To: sales@shop-a.example','Subject: Re: Quote',
+      'In-Reply-To: <original@customer.example>',`Message-ID: <reply-${version}@customer.example>`,'','New details',
+    ].join('\r\n'));
+    const pending:Promise<unknown>[]=[];
+    await inbound({from:'buyer@customer.example',to:'sales@shop-a.example',headers:new Headers(),
+      raw:new Response(raw).body!,rawSize:raw.length,setReject(reason){throw new Error(reason);}},config,
+      {waitUntil(p){pending.push(p);}});
+    await Promise.all(pending);
+
+    const escaped=current.replace('<','&lt;').replace('>','&gt;');
+    const review=await (await browser.hit(path)).text();
+    expect(review).toContain('name="reviewed" value="yes" required');
+    expect(review).toContain('Current draft · worker');
+    expect(review).toContain(`<pre>${escaped}</pre>`);
+    expect(review).toContain('View original agent draft</summary><pre>&lt;original&gt;</pre>');
+    const edit=await (await browser.hit(path+'&edit=1')).text();
+    expect(edit).toContain('Current draft (edit before approval)');
+    expect(edit).toContain(`${escaped}</textarea>`);
+    expect(edit).toContain('View original agent draft</summary><pre>&lt;original&gt;</pre>');
   }
 });
 

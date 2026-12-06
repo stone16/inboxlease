@@ -37,7 +37,7 @@ const status=(value:string|number)=>value==='unknown'
 
 export async function queue(env:Env,m:Member,url:URL,csrf:string) {
   const tenant=m.tenant_id;
-  const rows=await env.DB.prepare(`SELECT o.id,o.thread_id,o.status,o.version,o.subject,o.body_text,o.to_addr,o.policy_reasons,
+  const rows=await env.DB.prepare(`SELECT o.id,o.thread_id,o.status,o.version,o.subject,o.body_text,o.original_body,o.to_addr,o.policy_reasons,
       o.created_by,o.created_at,d.name,
       EXISTS(SELECT 1 FROM json_each(o.policy_reasons) WHERE value IN ('TAINTED','FIRST_CONTACT','CODE_LIKE')) risk
     FROM outbound o JOIN domains d ON d.tenant_id=o.tenant_id AND d.id=o.domain_id
@@ -67,9 +67,12 @@ export async function queue(env:Env,m:Member,url:URL,csrf:string) {
     const requiredNote=html`<label>Note (required) <input name="note" required maxlength="500"></label>`;
     const reviewed=reasons(selected.policy_reasons).includes('NEW_INBOUND')
       ? html`<label><input type="checkbox" name="reviewed" value="yes" required> I reviewed the new inbound message</label>` : '';
-    const draft=html`<section class="draft" aria-label="Agent draft"><span class="tab">Agent draft · ${selected.created_by}</span><pre>${selected.body_text}</pre></section>`;
+    const hasOriginal=selected.original_body!=null;
+    const draftLabel=hasOriginal ? 'Current draft' : 'Agent draft';
+    const draft=html`<section class="draft" aria-label="${draftLabel}"><span class="tab">${draftLabel} · ${selected.created_by}</span><pre>${selected.body_text}</pre></section>`;
+    const original=html`<details class="original"><summary>View original agent draft</summary><pre>${selected.original_body ?? selected.body_text}</pre></details>`;
     const deliveryMeta=html`<dl class="review-meta">
-      <div><dt>Created (UTC)</dt><dd><code>${new Date(Number(selected.created_at)*1000).toISOString()}</code></dd></div>
+      <div><dt>Draft created (UTC)</dt><dd><code>${new Date(Number(selected.created_at)*1000).toISOString()}</code></dd></div>
       <div><dt>X-Gateway-Ref</dt><dd><code>${selected.id}</code></dd></div></dl>`;
     review=html`<section id="review" tabindex="-1"><div class="review-heading"><h2>${selected.subject}</h2>
       <a href="#queue-list">Queue list (${rows.results.length})</a></div>
@@ -78,8 +81,8 @@ export async function queue(env:Env,m:Member,url:URL,csrf:string) {
       ${unknown ? deliveryMeta : ''}
       ${recent ? envelope(recent.body_text,html`<details><summary>Authentication and flags</summary><pre>${recent.entities}</pre></details>`,
         '/t/'+m.slug+'/console/messages/'+recent.id) : ''}
-      ${edit ? '' : draft}
-      ${unknown ? html`<p>Match UTC time, recipient, subject and reference in the Cloudflare Activity log. Keep Unknown when the result is ambiguous.</p>
+      ${edit ? '' : html`${draft}${hasOriginal ? original : ''}`}
+      ${unknown ? html`<p>Match X-Gateway-Ref (if available), recipient and subject in the Cloudflare Activity log. Keep Unknown when the result is ambiguous.</p>
         <form class="decision" method="post" action="${action}">${fields}${note}
           <p>Records that you confirmed it was sent.</p><button name="decision" value="confirm_sent" accesskey="s">Confirmed sent</button></form>
         <form class="decision" method="post" action="${action}">${fields}
@@ -88,8 +91,8 @@ export async function queue(env:Env,m:Member,url:URL,csrf:string) {
         <form class="decision" method="post" action="${action}">${fields}${requiredNote}
           <p>Stops processing this item.</p><button class="danger" name="decision" value="void" accesskey="v">Void</button></form>` : html`
         <form class="decision" method="post" action="${action}">${fields}
-          ${edit ? html`<label>Edited draft (required)<textarea name="body" required maxlength="32768" rows="4">
-${selected.body_text}</textarea></label><details class="original"><summary>View original agent draft</summary>${draft}</details>` : ''}
+          ${edit ? html`<label>${hasOriginal ? 'Current draft (edit before approval)' : 'Edited draft (required)'}<textarea name="body" required maxlength="32768" rows="4">
+${selected.body_text}</textarea></label>${original}` : ''}
           ${reviewed}<details><summary>Note (optional)</summary>${note}</details>
           <div class="decision-actions"><button class="primary" name="decision" value="${edit?'edit':'approve'}" accesskey="${edit?'e':'a'}">${edit?'Approve edited draft':'Approve for sending'}</button>
           ${edit ? html`<a class="btn-secondary" href="${itemLink(selected.id)}#review">Cancel</a>`
