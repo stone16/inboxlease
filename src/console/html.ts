@@ -22,7 +22,7 @@ table{width:100%;border-collapse:collapse;text-align:left;background:var(--il-ca
 .queue{grid-template-columns:minmax(0,3fr) minmax(320px,2fr)}
 .queue:has(.queue-list:only-child){grid-template-columns:minmax(0,1fr)}
 .review-heading{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;column-gap:12px}
-.review-heading h2{margin-block-end:0}.review-heading a{color:var(--il-meta)}
+.review-heading h2{min-width:0;margin-block-end:0}.review-heading a{color:var(--il-meta)}
 .telemetry{margin-block:12px 6px;color:var(--il-meta)}
 .review-meta{margin-block:6px 10px}.review-meta div{display:flex;gap:4px 8px;flex-wrap:wrap}
 .review-meta.recipient{grid-template-columns:1fr}
