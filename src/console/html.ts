@@ -150,6 +150,7 @@ dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px}dt{color:var(
 }
 @media(forced-colors:active){
   .brand::before{border:1px solid CanvasText}
+  nav a:not([aria-current]){border-block-end-style:none;padding-block-end:10px}
   nav a[aria-current]{border-block-end-color:Highlight}
   .queue-list a[aria-current=true]{border-inline-start-color:Highlight}
   .stamp,.tab{border:1px solid CanvasText}
