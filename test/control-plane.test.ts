@@ -528,6 +528,22 @@ it('mirrors untrusted follow-up fields without changing mail activity',async()=>
   expect(await select()).toEqual(before);
   expect(await db.prepare("SELECT count(*) AS n FROM deliveries WHERE tenant_id='ten_a'").first<number>('n')).toBe(0);
   expect(sends).toHaveLength(mailCount);
+
+  const bareLeadUrl='https://stometa.dev/admin/leads';
+  const trailingQuestionMark=bareLeadUrl+'?';
+  expect(await call('set_followup',{thread_id,lead_url:bareLeadUrl})).toMatchObject({result:{structuredContent:{thread_id}}});
+  expect(await call('set_followup',{thread_id,lead_url:trailingQuestionMark})).toMatchObject({result:{isError:true}});
+  expect(await call('get_thread',{thread_id},readerToken)).toMatchObject({result:{structuredContent:{
+    thread:{untrusted:{lead_url:bareLeadUrl}},
+  }}});
+  const paths=['/console/threads','/console/threads/thr_a'];
+  for (const path of paths) {
+    expect(await (await browser.hit(path)).text()).toContain(`href="${bareLeadUrl}"`);
+  }
+  await db.prepare("UPDATE threads SET lead_url=? WHERE tenant_id='ten_a' AND id=?").bind(trailingQuestionMark,thread_id).run();
+  for (const path of paths) {
+    expect(await (await browser.hit(path)).text()).not.toContain(`href="${trailingQuestionMark}"`);
+  }
 });
 
 it('checks live membership, owner-only actions and all-device session revocation',async()=>{
