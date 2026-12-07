@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2
+
+- Add a read-only agent token preset to the console and admin CLI.
+- Mirror lead follow-up fields on inbox threads through MCP and display them in the console.
+
 ## 0.1.1
 
 - Separate original and edited draft approval and mark untrusted email in the console.
