@@ -84,8 +84,8 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
   const fail=(status:number,title:string,copy:string,back:string,link:string,code?:string)=>
     show(problem(status,title,copy,back,link,csrf,member,magic,code));
   const ownerOnly=()=>fail(403,'Forbidden','Only workspace owners can open this page.',base+'/queue','Back to queue');
-  const render=(title:string,body:Parameters<typeof page>[1],back?:string)=>
-    show(page(title,body,csrf,member,magic,200,{area:area.startsWith('messages/')?'threads':area.split('/')[0],back}));
+  const render=(title:string,body:Parameters<typeof page>[1],options?:{back:string;heading:string})=>
+    show(page(title,body,csrf,member,magic,200,{area:area.startsWith('messages/')?'threads':area.split('/')[0],...options}));
   if (!route) return form ? missing() : redirect(base+'/queue');
 
   try {
@@ -129,7 +129,8 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
     if (area==='queue') return render('Approval queue',await queue(env,member,url,csrf));
     if (thread) {
       const result=await threads(env.DB,member.tenant_id,base,url,csrf,thread[1]);
-      return result ? render(result.title,result.body,thread[1] ? base+'/threads' : undefined) : missing();
+      if (!result) return missing();
+      return thread[1] ? render('Thread',result.body,{back:base+'/threads',heading:result.heading}) : render('Threads',result.body);
     }
     const msg=/^messages\/([a-zA-Z0-9_-]+)(\/raw)?$/.exec(area);
     if (msg) {

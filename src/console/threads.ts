@@ -81,7 +81,7 @@ export async function threads(db:D1Database,tenant:string,base:string,url:URL,cs
         <p>Close works only when no draft for this thread is held, queued, sending or unknown.</p>
         <button class="danger" name="action" value="close">Close thread</button>
       </form></section>` : ''}</div>`;
-  return {title:threadId ? (detail.subject || 'No subject') : 'Threads',body};
+  return {heading:detail?.subject || 'No subject',body};
 }
 
 export async function message(env:{DB:D1Database;MAIL:R2Bucket},tenant:string,base:string,id:string,raw:boolean) {

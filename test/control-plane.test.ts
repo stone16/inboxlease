@@ -486,6 +486,22 @@ it('keeps filter recovery and the current thread context in the console',async()
   expect(detail.indexOf('Audit timeline</h2>')).toBeLessThan(detail.indexOf('Manage thread'));
 });
 
+it('keeps thread subjects out of the document title',async()=>{
+  const browser=new Browser();
+  await browser.login();
+  const path='/t/shop-a/console/threads/thr_a';
+  const syntheticSubject='Synthetic confidential <Case 001> & internal review '.repeat(4).trim();
+  const escaped=syntheticSubject.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+  for (const [subject,heading] of [['Quote 42','Quote 42'],[syntheticSubject,escaped],['','No subject']]) {
+    await db.prepare("UPDATE threads SET subject=? WHERE tenant_id='ten_a' AND id='thr_a'").bind(subject).run();
+    const response=await browser.hit(path);
+    expect(response.status).toBe(200);
+    const content=await response.text();
+    expect(content).toContain(`<h1>${heading}</h1>`);
+    expect(content.match(/<title>(.*?)<\/title>/)?.[1]).toBe('Thread · InboxLease');
+  }
+});
+
 it('mirrors untrusted follow-up fields without changing mail activity',async()=>{
   const domC='dom_'+'C'.repeat(26);
   await db.batch([

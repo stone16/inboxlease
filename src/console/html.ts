@@ -162,7 +162,7 @@ export function displayWord(value:string) {
   return value[0].toUpperCase()+value.slice(1).replaceAll('_',' ');
 }
 export const csrfField=(csrf:string)=>html`<input type="hidden" name="csrf" value="${csrf}">`;
-export async function page(title:string,content:HtmlEscapedString|Promise<HtmlEscapedString>,csrf:string,member?:Member,magic=true,status=200,options:{area?:string;back?:string;session?:boolean}={}) {
+export async function page(title:string,content:HtmlEscapedString|Promise<HtmlEscapedString>,csrf:string,member?:Member,magic=true,status=200,options:{area?:string;back?:string;heading?:string;session?:boolean}={}) {
   const base=member ? '/t/'+member.slug+'/console' : '';
   const navLink=(area:string,label:string)=>html`<a href="${base}/${area}" ${options.area===area ? html`aria-current="page"` : ""}>${label}</a>`;
   return new Response(String(await html`<!doctype html><html lang="en"><meta charset="utf-8">
@@ -175,7 +175,7 @@ export async function page(title:string,content:HtmlEscapedString|Promise<HtmlEs
   ${member.role==="owner" ? html`${navLink("agents","Agents")}${navLink("domains","Domains")}` : ""}</nav>` : ""}
   <main id="main" tabindex="-1" class="${status>=400?"problem":""}">
   ${options.back ? html`<a class="back" href="${options.back}">Back to threads</a>` : ""}
-  <h1>${title}</h1>${content}</main></html>`),{status,headers:{'Content-Type':'text/html; charset=utf-8'}});
+  <h1>${options.heading ?? title}</h1>${content}</main></html>`),{status,headers:{'Content-Type':'text/html; charset=utf-8'}});
 }
 export function redirect(path:string) {
   return new Response(null,{status:303,headers:{Location:path}});
