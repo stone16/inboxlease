@@ -392,6 +392,63 @@ it('issues and revokes scoped tokens, renders MCP configs and guards webhook reg
 });
 
 
+it('issues read-only tokens across selected domains and rejects expired or revoked credentials',async()=>{
+  const domC='dom_'+'C'.repeat(26);
+  const domD='dom_'+'D'.repeat(26);
+  await db.batch([
+    db.prepare("INSERT INTO domains(id,tenant_id,name,status,created_at,updated_at) VALUES (?,'ten_a','shop-c.example','active',0,0),(?,'ten_a','shop-d.example','active',0,0)").bind(domC,domD),
+    db.prepare(`INSERT INTO threads(id,tenant_id,domain_id,our_addr,counterparty,subject,state,last_actor,created_at,updated_at)
+      VALUES ('thr_c','ten_a',?,'sales@shop-c.example','buyer@customer.example','Claimable','triaged','system',0,0),
+        ('thr_d','ten_a',?,'sales@shop-d.example','buyer@customer.example','Out of scope','triaged','system',0,0)`).bind(domC,domD),
+  ]);
+  const browser=new Browser();
+  await browser.login();
+  const path='/console/agents';
+  expect(await (await browser.hit(path)).text()).toContain('<option value="reader">');
+  const form={action:'issue',agent:'reader',preset:'reader',domain:[domA,domC,domC],scope:['draft','otp']};
+  expect((await browser.hit(path,form,{Origin:'https://other.example'})).status).toBe(403);
+  expect((await browser.hit(path,{...form,domain:[domA,domB]})).status).toBe(404);
+  const issued=await browser.hit(path,form);
+  expect(issued.status).toBe(200);
+  const token=(await issued.text()).match(/ilk_(tok_[A-Z0-9]{26})_[a-f0-9]{64}/)!;
+  expect(token).not.toBeNull();
+  const [bearer,tokenId]=token;
+  expect(await (await browser.hit(path)).text()).not.toContain(bearer);
+  expect(await db.prepare("SELECT scopes FROM tokens WHERE tenant_id='ten_a' AND id=?").bind(tokenId).first('scopes'))
+    .toBe(JSON.stringify(['read:'+domA,'read:'+domC]));
+
+  const rpc=(name:string,args:Record<string,unknown>)=>hit('https://api.mail-gw.example.net/mcp',{
+    method:'POST',headers:{Authorization:'Bearer '+bearer,'Content-Type':'application/json',Accept:'application/json, text/event-stream'},
+    body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}}),
+  });
+  const call=async(name:string,args:Record<string,unknown>)=>{
+    const response=await rpc(name,args);
+    expect(response.status).toBe(200);
+    return (await response.json<{result:{structuredContent:unknown}}>()).result.structuredContent;
+  };
+  expect(await call('list_threads',{})).toMatchObject({threads:[{thread_id:'thr_c',state:'triaged',lease:null}]});
+  expect(await call('get_thread',{thread_id:'thr_a'})).toMatchObject({thread:{thread_id:'thr_a'}});
+  expect(await call('get_thread',{thread_id:'thr_d'})).toMatchObject({code:'NOT_FOUND'});
+  expect(await call('list_threads',{domain:'shop-d.example'})).toMatchObject({code:'NOT_FOUND'});
+  const thread_id='thr_c';
+  const before=await call('get_thread',{thread_id});
+  expect(before).toMatchObject({thread:{thread_id,state:'triaged',version:expect.any(Number),lease:null},outbound:[]});
+  for (const [name,args] of [
+    ['claim_thread',{}],
+    ['release_thread',{fence:0}],
+    ['resolve_thread',{fence:0,outcome:'resolved',reason:'Handled'}],
+    ['submit_reply',{fence:0,based_on_version:0,idempotency_key:'reader-attempt',body_text:'Synthetic reply'}],
+  ] as const) expect(await call(name,{thread_id,...args})).toMatchObject({code:'NOT_FOUND'});
+  expect(await call('get_thread',{thread_id})).toEqual(before);
+
+  await db.prepare("UPDATE tokens SET expires_at=unixepoch()-1 WHERE tenant_id='ten_a' AND id=?").bind(tokenId).run();
+  expect((await rpc('list_threads',{})).status).toBe(401);
+  await db.prepare("UPDATE tokens SET expires_at=unixepoch()+300 WHERE tenant_id='ten_a' AND id=?").bind(tokenId).run();
+  expect((await rpc('list_threads',{})).status).toBe(200);
+  expect((await browser.hit(path,{action:'revoke',id:tokenId})).status).toBe(303);
+  expect((await rpc('list_threads',{})).status).toBe(401);
+});
+
 it('checks live membership, owner-only actions and all-device session revocation',async()=>{
   const first=new Browser();
   const second=new Browser();
