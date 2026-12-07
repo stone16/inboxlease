@@ -5,12 +5,13 @@ import { adminContext,tenantId } from './db';
 
 export async function main(args:string[]) {
   const {db,values:[slug,agent,preset,domain,...extra]}=adminContext(args);
-  if (!slug || !/^[a-zA-Z0-9_-]{1,48}$/.test(agent ?? '') || !['worker','otp'].includes(preset) || !domain || extra.length) {
-    throw new Error('Usage: token SLUG AGENT worker|otp DOMAIN_ID');
+  if (!slug || !/^[a-zA-Z0-9_-]{1,48}$/.test(agent ?? '') || !['worker','reader','otp'].includes(preset) || !domain || extra.length) {
+    throw new Error('Usage: token SLUG AGENT worker|reader|otp DOMAIN_ID');
   }
   const token=id('tok');
   const secret=randomToken();
-  const scopes=(preset==='otp'?['otp']:['read','draft']).map(action=>action+':'+domain);
+  const actions=preset==='reader' ? ['read'] : preset==='otp' ? ['otp'] : ['read','draft'];
+  const scopes=actions.map(action=>action+':'+domain);
   await insertToken(db,await tenantId(db,slug),{id:token,agent,hash:await sha256(secret),scopes,
     expiresAt:await db.prepare('SELECT unixepoch()+7776000 AS expiry').first<number>('expiry')});
   console.log('ilk_'+token+'_'+secret);

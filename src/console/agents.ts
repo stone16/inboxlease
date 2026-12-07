@@ -26,7 +26,8 @@ export async function agentAction(env:Env,member:Member,form:URLSearchParams) {
       if (!/^[a-zA-Z0-9_-]{1,48}$/.test(agent) || !domains.length || domains.length>25) throw new ToolError('INVALID_TOKEN');
       const preset=form.get('preset');
       const explicit=form.getAll('scope');
-      const actions=explicit.length ? explicit : preset==='otp' ? ['otp'] : preset==='worker' ? ['read','draft'] : [];
+      const actions=preset==='reader' ? ['read']
+        : explicit.length ? explicit : preset==='otp' ? ['otp'] : preset==='worker' ? ['read','draft'] : [];
       const scopes=domains.flatMap(domain=>actions.map(action=>action+':'+domain));
       const token=id('tok');
       const secret=randomToken();
@@ -74,7 +75,7 @@ export async function agents(env:Env,member:Member,csrf:string,secret?:{label:st
     ${await usage(env.DB,tenant)}<div class="grid"><section class="scroll"><h2>Scoped tokens</h2>
     ${domains.results.length===0 ? html`<p>This workspace has no active mail domains. A service administrator can configure one.</p>` : ''}
     <form method="post" action="${base}">${csrfField(csrf)}<label>Agent (required) <input name="agent" pattern="[a-zA-Z0-9_\\-]{1,48}" required maxlength="48"></label>
-    ${domain}<label>Preset <select name="preset"><option value="worker">Worker (read + draft)</option><option value="otp">OTP reader</option></select></label>
+    ${domain}<label>Preset <select name="preset"><option value="worker">Worker (read + draft)</option><option value="reader">Reader (read only)</option><option value="otp">OTP reader</option></select></label>
     <button class="primary" name="action" value="issue">Issue token</button></form>
     <p>OTP and send are mutually exclusive. This release issues no send scope.</p>
     <p>Revoking a token blocks the agent’s next call.</p><table class="agents-table" role="table"><thead><tr role="row"><th role="columnheader">Agent</th><th role="columnheader">Scope</th><th role="columnheader">Expiry</th><th role="columnheader">Action</th></tr></thead>
