@@ -4,11 +4,12 @@ import { csrfField,displayWord,envelope,html } from './html';
 
 function followup(row:Followup) {
   const link=row.lead_url && leadAdminUrl(row.lead_url);
-  return row.stage!==null || row.next_action!==null || row.followup_due_at!==null || link ? html`<dl>
-    ${row.stage!==null ? html`<dt>Stage</dt><dd>${row.stage}</dd>` : ''}
-    ${row.next_action!==null ? html`<dt>Next action</dt><dd>${row.next_action}</dd>` : ''}
-    ${row.followup_due_at!==null ? html`<dt>Follow-up due (UTC)</dt><dd>${new Date(row.followup_due_at*1000).toISOString()}</dd>` : ''}
-    ${link ? html`<dt>Lead</dt><dd><a href="${link}">Open lead</a></dd>` : ''}</dl>` : '—';
+  if (row.stage===null && row.next_action===null && row.followup_due_at===null && !link) return null;
+  return html`<dl class="followup">
+    <div><dt>Stage</dt><dd>${row.stage ?? '—'}</dd></div>
+    <div><dt>Next action</dt><dd>${row.next_action ?? '—'}</dd></div>
+    <div><dt>Follow-up due (UTC)</dt><dd><code>${row.followup_due_at===null ? '—' : new Date(row.followup_due_at*1000).toISOString()}</code></dd></div>
+    <div><dt>Lead</dt><dd>${link ? html`<a href="${link}">Open lead</a>` : '—'}</dd></div></dl>`;
 }
 
 export async function threads(db:D1Database,tenant:string,base:string,url:URL,csrf:string,threadId?:string) {
@@ -41,40 +42,46 @@ export async function threads(db:D1Database,tenant:string,base:string,url:URL,cs
     .bind(tenant,threadId).all<{id:string;at:number;kind:string}>() : null;
   const [detail]=results;
   const labels=[['domain','Domain'],['state','State'],['agent','Agent'],['q','Search terms'],['after','Updated on or after']];
-  const filtered=bindings.slice(1).some(value=>value!==null);
-  return html`${threadId ? html`<section><h2>${detail.subject}</h2>
-    <p><span class="stamp neutral">${displayWord(detail.state)}</span></p>
-    <dl><dt>Domain</dt><dd>${detail.name}</dd><dt>Counterparty</dt><dd><code>${detail.counterparty}</code></dd>
-    <dt>Last actor</dt><dd><code>${detail.last_actor}</code></dd></dl>
-    <h3>Follow-up</h3>${followup(detail)}</section>`
-    : html`<form class="filters" method="get" action="${base}/threads">
+  const filtered=labels.some(([key])=>param(key)!==null);
+  const body=html`<div class="stack">${threadId ? html`
+    <section class="thread-facts">
+      <span class="stamp neutral">${displayWord(detail.state)}</span>
+      <dl><dt>Domain</dt><dd>${detail.name}</dd><dt>Counterparty</dt><dd><code>${detail.counterparty}</code></dd>
+      <dt>Last actor</dt><dd><code>${detail.last_actor}</code></dd></dl></section>
+    <section class="followup-detail" aria-labelledby="followup"><h2 id="followup">Follow-up · Read only</h2>
+      <p>Updated by an agent through MCP.</p>${followup(detail) ?? html`<p>No follow-up recorded.</p>`}</section>
+    <section><h2>Messages and sends</h2>${activity?.results.length ? html`<ul class="activity">${activity.results.map(row=>html`<li><code>${new Date(row.at*1000).toISOString()}</code> ·
+        ${row.kind==='inbound' ? html`<a href="${base}/messages/${row.id}">${row.id}</a>` : html`<code>${row.id}</code> · ${row.kind}`}</li>`)}</ul>`
+      : html`<p class="empty">No messages or sends.</p>`}</section>`
+    : html`<details class="filter-panel" ${filtered ? html`open` : ''}><summary>Filters</summary>
+      <form class="filters" method="get" action="${base}/threads">
       ${labels.map(([key,label])=>html`<label>${label} <input name="${key}" value="${param(key) ?? ''}" type="${key==='after'?'date':'text'}"></label>`)}
-      <button>Search</button></form>`}
-    <div class="grid"><section>
-    ${threadId ? html`${!['resolved','ignored'].includes(detail.state) ? html`
+      <div class="filter-actions"><button class="primary">Search</button>${filtered ? html`<a href="${base}/threads">Clear filters</a>` : ''}</div></form></details>
+    <section aria-label="Thread results">
+      <div class="section-heading"><h2>Thread list</h2><a href="#audit">Audit timeline</a></div>
+      ${results.length ? html`<table class="thread-table" role="table"><thead><tr role="row"><th role="columnheader">Subject</th><th role="columnheader">State</th><th role="columnheader">Domain</th><th role="columnheader">Agent</th><th role="columnheader">Follow-up</th></tr></thead>
+        <tbody>${results.map(row=>html`<tr role="row"><td role="cell" data-label="Subject"><div><a href="${base}/threads/${row.id}">${row.subject || 'No subject'}</a><br><code>${row.counterparty}</code></div></td>
+          <td role="cell" data-label="State"><span class="stamp neutral">${displayWord(row.state)}</span></td><td role="cell" data-label="Domain">${row.name}</td>
+          <td role="cell" data-label="Agent"><code>${row.last_actor}</code></td><td role="cell" data-label="Follow-up">${followup(row) ?? '—'}</td></tr>`)}</tbody></table>
+        ${results.length===100 ? html`<p>Up to 100 threads shown.</p>` : ''}`
+        : html`<p class="empty">${filtered ? 'No threads match these filters.' : 'No threads yet. Incoming mail will appear here.'}</p>`}</section>`}
+    <section aria-labelledby="audit"><h2 id="audit" tabindex="-1">Audit timeline</h2>
+    ${audit.results.length ? html`<table role="table"><thead><tr role="row"><th role="columnheader">UTC</th><th role="columnheader">Actor</th><th role="columnheader">Action</th></tr></thead>
+      <tbody>${audit.results.map(row=>html`<tr role="row"><td role="cell" data-label="UTC"><code>${new Date(Number(row.at)*1000).toISOString()}</code></td>
+      <td role="cell" data-label="Actor"><code>${row.actor}</code></td><td role="cell" data-label="Action"><div>${row.action}
+      ${row.thread_id ? html`<a href="${base}/threads/${row.thread_id}">Thread</a>` : ''}</div></td></tr>`)}</tbody></table>
+      ${audit.results.length===100 ? html`<p>Up to 100 audit entries shown.</p>` : ''}` : html`<p>No audit entries.</p>`}
+    </section>
+    ${threadId && !['resolved','ignored'].includes(detail.state) ? html`<section class="manage">
+      <h2>Manage thread</h2>
       <form class="decision" method="post" action="${base}/threads/${threadId}">${csrfField(csrf)}
         <input type="hidden" name="version" value="${detail.version}">
         <label>Reason (required) <input name="reason" required maxlength="500"></label>
         ${detail.state==='claimed' ? html`<p>Ends the current lease.</p><button name="action" value="force_release">Force release</button>` : ''}
         <p>Close works only when no draft for this thread is held, queued, sending or unknown.</p>
         <button class="danger" name="action" value="close">Close thread</button>
-      </form>` : ''}
-      <h2>Messages and sends</h2>${activity?.results.length ? html`<ul>${activity.results.map(row=>html`<li><code>${new Date(row.at*1000).toISOString()}</code> ·
-        ${row.kind==='inbound' ? html`<a href="${base}/messages/${row.id}">${row.id}</a>` : html`<code>${row.id}</code> · ${row.kind}`}</li>`)}</ul>`
-        : html`<p>No messages or sends.</p>`}`
-      : results.length ? html`<h2>Threads</h2><table role="table"><thead><tr role="row"><th role="columnheader">Subject</th><th role="columnheader">Domain</th><th role="columnheader">State</th><th role="columnheader">Agent</th><th role="columnheader">Follow-up</th></tr></thead>
-        <tbody>${results.map(row=>html`<tr role="row"><td role="cell" data-label="Subject"><div><a href="${base}/threads/${row.id}">${row.subject}</a><br><code>${row.counterparty}</code></div></td>
-          <td role="cell" data-label="Domain">${row.name}</td><td role="cell" data-label="State"><span class="stamp neutral">${displayWord(row.state)}</span></td>
-          <td role="cell" data-label="Agent"><code>${row.last_actor}</code></td><td role="cell" data-label="Follow-up">${followup(row)}</td></tr>`)}</tbody></table>
-        ${results.length===100 ? html`<p>Up to 100 threads shown.</p>` : ''}`
-      : filtered ? html`<p>No threads match these filters.</p><a href="${base}/threads">Clear filters</a>` : html`<p>No threads.</p>`}
-    </section><section><h2>Audit timeline</h2>
-    ${audit.results.length ? html`<table role="table"><thead><tr role="row"><th role="columnheader">UTC</th><th role="columnheader">Actor</th><th role="columnheader">Action</th></tr></thead>
-      <tbody>${audit.results.map(row=>html`<tr role="row"><td role="cell" data-label="UTC"><code>${new Date(Number(row.at)*1000).toISOString()}</code></td>
-      <td role="cell" data-label="Actor"><code>${row.actor}</code></td><td role="cell" data-label="Action"><div>${row.action}
-      ${row.thread_id ? html`<a href="${base}/threads/${row.thread_id}">Thread</a>` : ''}</div></td></tr>`)}</tbody></table>
-      ${audit.results.length===100 ? html`<p>Up to 100 audit entries shown.</p>` : ''}` : html`<p>No audit entries.</p>`}
-    </section></div>`;
+      </form></section>` : ''}</div>`;
+  return {title:threadId ? (detail.subject || 'No subject') : 'Threads',body};
 }
 
 export async function message(env:{DB:D1Database;MAIL:R2Bucket},tenant:string,base:string,id:string,raw:boolean) {
@@ -92,7 +99,7 @@ export async function message(env:{DB:D1Database;MAIL:R2Bucket},tenant:string,ba
     return new Response(object.body,{headers:{'Content-Type':'application/octet-stream',
       'Content-Disposition':"attachment; filename=\"message.eml\"; filename*=UTF-8''"+encoded}});
   }
-  return html`<p><a href="${base}/threads/${row.thread_id}">Thread</a> ${row.parse_status==='ok'?'':html`<span class="stamp attention">${row.parse_status}</span>`}</p>
-    <dl><dt>From</dt><dd>${row.from_name} &lt;${row.from_addr}&gt;</dd><dt>Subject</dt><dd>${row.subject}</dd></dl>
+  return html`<p><a href="${base}/threads/${row.thread_id}">Back to thread</a></p>
+    <dl><dt>From</dt><dd>${row.from_name} &lt;${row.from_addr}&gt;</dd><dt>Subject</dt><dd>${row.subject}</dd><dt>Parsing</dt><dd><span class="stamp ${row.parse_status==='ok'?'neutral':'attention'}">${row.parse_status==='ok'?'Parsed':row.parse_status}</span></dd></dl>
     ${row.body_text ? envelope(String(row.body_text)) : html`<p>No text body.</p>`}${allowed ? html`<a href="${base}/messages/${row.id}/raw">Download .eml</a>` : ''}`;
 }

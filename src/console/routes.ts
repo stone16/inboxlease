@@ -9,7 +9,7 @@ import { csrfField,displayWord,html,page,problem,redirect } from './html';
 import { queue } from './queue';
 import { message,threads } from './threads';
 
-const missing=()=>problem(404,'Not found','This page does not exist or you cannot open it.');
+const missing=(csrf='')=>problem(404,'Not found','This page does not exist or you cannot open it.','/','Go to start',csrf,undefined,true,undefined,!!csrf);
 const unavailable=()=>problem(503,'Unavailable','Service unavailable.');
 export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,'waitUntil'>,notify:(tenantId:string)=>void) {
   const url=new URL(request.url);
@@ -40,8 +40,8 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
       response.headers.append('Set-Cookie',setCookie(loginCookie,binding,900));
       return response;
     }
-    return show(page('Sign in',html`<p>Sign-in links work once, for 15 minutes, in the browser that requested them.</p><form action="/auth/login" method="post">${csrfField(csrf)}
-      <label>Email <input name="email" type="email" required maxlength="254" autocomplete="email"></label><button class="primary">Send sign-in link</button></form>`,csrf));
+    return show(page('Sign in',html`<p>Sign-in links work once, for 15 minutes, in the browser that requested them.</p><form class="auth-form" action="/auth/login" method="post">${csrfField(csrf)}
+      <label>Email address <input name="email" type="email" required maxlength="254" autocomplete="email"></label><button class="primary">Send sign-in link</button></form>`,csrf));
   }
   if (path==='/auth/verify') {
     const binding=cookie(request,loginCookie) ?? '';
@@ -72,10 +72,10 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
   if (!email) return magic && !form ? redirect('/auth/login') : missing();
   const choices=await members(env.DB,email);
   const slug=route?.[1];
-  if (!choices.length) return missing();
+  if (!choices.length) return magic ? show(missing(csrf)) : missing();
   if ((!route || !slug) && choices.length>1) {
     if (form || route?.[2]) return missing();
-    return show(page('Choose a workspace',html`<ul>${choices.map(choice=>html`<li><a href="/t/${choice.slug}/console/queue">${choice.slug}</a> · ${choice.role}</li>`)}</ul>${choices.length===100?html`<p>Up to 100 workspaces shown.</p>`:''}`,csrf));
+    return show(page('Choose a workspace',html`<ul class="workspaces">${choices.map(choice=>html`<li><a href="/t/${choice.slug}/console/queue">${choice.slug}</a><small>${choice.role}</small></li>`)}</ul>${choices.length===100?html`<p>Up to 100 workspaces shown.</p>`:''}`,csrf,undefined,magic,200,{session:true}));
   }
   const member=slug ? choices.find(choice=>choice.slug===slug) : choices[0];
   if (!member) return missing();
@@ -84,7 +84,8 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
   const fail=(status:number,title:string,copy:string,back:string,link:string,code?:string)=>
     show(problem(status,title,copy,back,link,csrf,member,magic,code));
   const ownerOnly=()=>fail(403,'Forbidden','Only workspace owners can open this page.',base+'/queue','Back to queue');
-  const render=(title:string,body:Parameters<typeof page>[1])=>show(page(title,body,csrf,member,magic));
+  const render=(title:string,body:Parameters<typeof page>[1],back?:string)=>
+    show(page(title,body,csrf,member,magic,200,{area:area.startsWith('messages/')?'threads':area.split('/')[0],back}));
   if (!route) return form ? missing() : redirect(base+'/queue');
 
   try {
@@ -128,7 +129,7 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
     if (area==='queue') return render('Approval queue',await queue(env,member,url,csrf));
     if (thread) {
       const result=await threads(env.DB,member.tenant_id,base,url,csrf,thread[1]);
-      return result ? render('Threads and audit',result) : missing();
+      return result ? render(result.title,result.body,thread[1] ? base+'/threads' : undefined) : missing();
     }
     const msg=/^messages\/([a-zA-Z0-9_-]+)(\/raw)?$/.exec(area);
     if (msg) {
@@ -142,13 +143,13 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
           .bind(member.tenant_id).all<{name:string;status:string;auto_send:number}>(),
         env.DB.prepare(`SELECT 1 FROM domains WHERE tenant_id=? AND status='active' LIMIT 1`).bind(member.tenant_id).first(),
       ]);
-      return render('Domains',html`<table role="table"><thead><tr role="row"><th role="columnheader">Domain</th><th role="columnheader">Status</th><th role="columnheader">Auto-send</th></tr></thead>
-        <tbody>${domains.results.map(row=>html`<tr role="row"><td role="cell" data-label="Domain">${row.name}</td><td role="cell" data-label="Status"><span class="stamp neutral">${displayWord(row.status)}</span></td><td role="cell" data-label="Auto-send">${row.auto_send?'On':'Off'}</td></tr>`)}</tbody></table>
+      return render('Domains',html`${domains.results.length ? html`<table role="table"><thead><tr role="row"><th role="columnheader">Domain</th><th role="columnheader">Status</th><th role="columnheader">Auto-send</th></tr></thead>
+        <tbody>${domains.results.map(row=>html`<tr role="row"><td role="cell" data-label="Domain">${row.name}</td><td role="cell" data-label="Status"><span class="stamp neutral">${displayWord(row.status)}</span></td><td role="cell" data-label="Auto-send">${row.auto_send?'On':'Off'}</td></tr>`)}</tbody></table>` : ''}
         ${active ? '' : html`<p>This workspace has no active mail domains. A service administrator can configure one.</p>`}
         <p>Configure one SPF record, DKIM and DMARC. Use SPF <code>-all</code> for receive-only domains.</p>`);
     }
   } catch (error) {
-    if (!(error instanceof ToolError)) return problem(500,'Request failed','Request failed.');
+    if (!(error instanceof ToolError)) return fail(500,'Request failed','Reload the workspace queue and try again.',base+'/queue','Back to queue');
     if (error.code==='NOT_FOUND') return missing();
     const thread=area.startsWith('threads/');
     const back=base+'/'+(thread || area==='agents' ? area : 'queue');

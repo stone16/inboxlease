@@ -449,6 +449,43 @@ it('issues read-only tokens across selected domains and rejects expired or revok
   expect((await rpc('list_threads',{})).status).toBe(401);
 });
 
+it('keeps session controls available when a signed-in user loses workspace membership',async()=>{
+  const browser=new Browser();
+  await browser.login();
+  await db.prepare("DELETE FROM memberships WHERE tenant_id='ten_a' AND user_id='usr_a'").run();
+  const response=await browser.hit('/console');
+  expect(response.status).toBe(404);
+  const content=await response.text();
+  expect(content).toContain('This page does not exist or you cannot open it.');
+  expect(content).toContain('<summary>Session</summary>');
+  expect(content).toContain('action="/auth/logout"');
+  expect((await browser.hit('/auth/logout',{})).headers.get('Location')).toBe('/auth/login');
+});
+
+it('keeps filter recovery and the current thread context in the console',async()=>{
+  const browser=new Browser();
+  await browser.login();
+  const list='/t/shop-a/console/threads';
+  const all=await (await browser.hit(list)).text();
+  expect(all).not.toMatch(/<details class="filter-panel"[^>]*\bopen\b/);
+  expect(all).toMatch(/href="[^"]+\/threads" aria-current="page"/);
+  for (const [query,matched] of [['Quote',true],['unknown-thread',false]] as const) {
+    const response=await browser.hit(list+'?q='+query);
+    expect(response.status).toBe(200);
+    const content=await response.text();
+    expect(content).toMatch(/<details class="filter-panel"[^>]*\bopen\b/);
+    expect(content).toContain(`href="${list}">Clear filters</a>`);
+    expect(content.includes('>Quote 42</a>')).toBe(matched);
+    expect(content.includes('No threads match these filters.')).toBe(!matched);
+  }
+  const detail=await (await browser.hit(list+'/thr_a')).text();
+  expect(detail).toContain('<h1>Quote 42</h1>');
+  expect(detail).toContain(`href="${list}">Back to threads</a>`);
+  expect(detail).toContain('No follow-up recorded.');
+  expect(detail.indexOf('Messages and sends')).toBeLessThan(detail.indexOf('Audit timeline</h2>'));
+  expect(detail.indexOf('Audit timeline</h2>')).toBeLessThan(detail.indexOf('Manage thread'));
+});
+
 it('mirrors untrusted follow-up fields without changing mail activity',async()=>{
   const domC='dom_'+'C'.repeat(26);
   await db.batch([
@@ -512,6 +549,8 @@ it('mirrors untrusted follow-up fields without changing mail activity',async()=>
     expect(page).toContain(new Date(fields.followup_due_at*1000).toISOString());
     expect(page).toContain(`href="${fields.lead_url}"`);
     expect(page).not.toContain('<img src=x>');
+    expect(page).not.toMatch(/name="(?:stage|next_action|followup_due_at|lead_url)"/);
+    expect(page).toContain(`href="${fields.lead_url}">Open lead</a>`);
   }
   expect(await call('set_followup',{thread_id,...fields})).toMatchObject({result:{structuredContent:{thread_id}}});
   expect(await call('set_followup',{thread_id,stage:fields.stage,next_action:null})).toMatchObject({result:{structuredContent:{thread_id}}});

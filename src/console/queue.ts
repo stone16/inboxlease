@@ -102,13 +102,13 @@ ${selected.body_text}</textarea></label>${original}` : ''}
     </section>`;
   } else if (open!==null) {
     review=html`<section id="review" tabindex="-1"><h2>Item unavailable</h2>
-      <p>This item is not in the current queue.</p><a href="${action}">Back to the queue</a></section>`;
+      <p class="empty">This item is not in the current queue.</p><a href="${action}">Back to the queue</a></section>`;
   }
   return html`<div class="grid queue">${review}<section class="queue-list" id="queue-list" tabindex="-1"><h2>Waiting for review</h2>
     ${rows.results.length ? html`<ul>${rows.results.map(row=>html`<li><a href="${itemLink(row.id)}#review" ${row===selected?html`aria-current="true"`:''}>
       ${status(row.status)} <strong>${row.subject}</strong><br><code>${row.to_addr}</code><br>
       ${row.name} · <code>${row.created_by}</code><br>${stamps(row.policy_reasons)}</a></li>`)}</ul>
       ${rows.results.length===100 ? html`<p>Up to 100 drafts shown.</p>` : ''}`
-      : html`<p>Nothing is waiting for approval.</p>`}</section></div>
+      : html`<p class="empty">Nothing is waiting for approval.</p>`}</section></div>
     <details class="telemetry"><summary>Workspace limits and queue health</summary>${await usage(env.DB,tenant)}<p>Held ${stats?.held} · Unknown ${stats?.unknown} · Failed ${stats?.failed} · Parse degraded ${stats?.deferred} · Dead webhooks ${stats?.dead} · Inbound fuses ${stats?.fuse}</p></details>`;
 }

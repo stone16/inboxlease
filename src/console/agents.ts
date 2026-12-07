@@ -71,22 +71,37 @@ export async function agents(env:Env,member:Member,csrf:string,secret?:{label:st
   const domain=html`<label>Domain (required) <select name="domain" required><option value="">Select</option>${domains.results.map(row=>html`<option value="${row.id}">${row.name}</option>`)}<option value="*">All active workspace domains</option></select></label>`;
   const action=(name:string,value:string)=>html`<form method="post" action="${base}">${csrfField(csrf)}
     <input type="hidden" name="id" value="${value}"><button name="action" value="${name}">${name==='revoke'?'Revoke':'Disable'}</button></form>`;
-  return html`${secret ? html`<section class="secret" role="status"><p>Copy this ${secret.label} now. It is shown once and cannot be retrieved.</p><pre class="copy">${secret.value}</pre><a href="${base}">Back to agent access</a></section>` : ''}
-    ${await usage(env.DB,tenant)}<div class="grid"><section class="scroll"><h2>Scoped tokens</h2>
-    ${domains.results.length===0 ? html`<p>This workspace has no active mail domains. A service administrator can configure one.</p>` : ''}
-    <form method="post" action="${base}">${csrfField(csrf)}<label>Agent (required) <input name="agent" pattern="[a-zA-Z0-9_\\-]{1,48}" required maxlength="48"></label>
-    ${domain}<label>Preset <select name="preset"><option value="worker">Worker (read + draft)</option><option value="reader">Reader (read only)</option><option value="otp">OTP reader</option></select></label>
-    <button class="primary" name="action" value="issue">Issue token</button></form>
-    <p>OTP and send are mutually exclusive. This release issues no send scope.</p>
-    <p>Revoking a token blocks the agent’s next call.</p><table class="agents-table" role="table"><thead><tr role="row"><th role="columnheader">Agent</th><th role="columnheader">Scope</th><th role="columnheader">Expiry</th><th role="columnheader">Action</th></tr></thead>
-    <tbody>${tokens.results.map(row=>html`<tr role="row"><td role="cell" data-label="Agent"><div>${row.agent_name}<br><code>${row.id}</code></div></td><td role="cell" data-label="Scope"><code>${row.scopes}</code></td>
-    <td role="cell" class="fixed-cell" data-label="Expiry">${row.expires_at ? new Date(Number(row.expires_at)*1000).toISOString().slice(0,10) : '—'}</td>
-    <td role="cell" data-label="Action">${row.revoked_at ? 'Revoked' : action('revoke',String(row.id))}</td></tr>`)}</tbody></table></section>
-    <section class="scroll"><h2>Webhooks</h2><form method="post" action="${base}">${csrfField(csrf)}
-    <label>HTTPS endpoint (required) <input name="url" type="url" required></label>${domain}
-    ${events.map(event=>html`<label><input name="event" type="checkbox" value="${event}">${event}</label>`)}
-    <button name="action" value="register">Register webhook</button></form>
-    <p>Disabling a webhook stops deliveries to its URL.</p><table class="agents-table" role="table"><thead><tr role="row"><th role="columnheader">Endpoint</th><th role="columnheader">Events</th><th role="columnheader">Dead</th><th role="columnheader">Action</th></tr></thead>
-    <tbody>${hooks.results.map(row=>html`<tr role="row"><td role="cell" data-label="Endpoint"><code>${row.url}</code></td><td role="cell" data-label="Events"><code>${row.events}</code></td><td role="cell" class="fixed-cell" data-label="Dead">${row.dead}</td>
-    <td role="cell" data-label="Action">${row.active ? action('disable',String(row.id)) : 'Disabled'}</td></tr>`)}</tbody></table></section></div>${snippets(env.API_HOST)}`;
+  const domainNames=new Map(domains.results.map(row=>[String(row.id),String(row.name)]));
+  const scopeList=(scopes:string)=> (JSON.parse(scopes) as unknown[]).map(scope=>{
+    const value=typeof scope==='string' ? scope : JSON.stringify(scope);
+    const domainId=value.slice(value.indexOf(':')+1);
+    const name=domainId==='*' ? 'All active workspace domains' : domainNames.get(domainId);
+    return html`<li><code>${value}</code>${name ? html`<small> · ${name}</small>` : ''}</li>`;
+  });
+  return html`<div class="stack">${secret ? html`<section class="secret" role="status"><p>Copy this ${secret.label} now. It is shown once and cannot be retrieved.</p><pre class="copy">${secret.value}</pre><a href="${base}">Back to agent access</a></section>` : ''}
+    <section aria-labelledby="usage"><h2 id="usage">Workspace limits</h2>${await usage(env.DB,tenant)}</section>
+    <section><h2>Issue a scoped token</h2>
+      ${domains.results.length===0 ? html`<p class="empty">This workspace has no active mail domains. A service administrator can configure one.</p>` : ''}
+      <form class="agent-form" method="post" action="${base}">${csrfField(csrf)}<label>Agent (required) <input name="agent" pattern="[a-zA-Z0-9_\\-]{1,48}" required maxlength="48"></label>
+      ${domain}<label>Preset <select name="preset"><option value="worker">Worker (read + draft)</option><option value="reader">Reader (read only)</option><option value="otp">OTP reader</option></select></label>
+      <button class="primary" name="action" value="issue">Issue token</button></form>
+      <p>OTP access is separate. This release issues no send scope.</p></section>
+    <section>${snippets(env.API_HOST)}</section>
+    <section><h2>Issued tokens</h2>
+      ${tokens.results.length ? html`<p>Revoking a token blocks the agent’s next call.</p>
+        <table class="agents-table" role="table"><thead><tr role="row"><th role="columnheader">Agent</th><th role="columnheader">Scope</th><th role="columnheader">Expiry</th><th role="columnheader">Action</th></tr></thead>
+        <tbody>${tokens.results.map(row=>html`<tr role="row"><td role="cell" data-label="Agent"><div>${row.agent_name}<br><code>${row.id}</code></div></td>
+          <td role="cell" data-label="Scope"><ul class="scopes">${scopeList(String(row.scopes))}</ul></td>
+          <td role="cell" class="fixed-cell" data-label="Expiry">${row.expires_at ? new Date(Number(row.expires_at)*1000).toISOString().slice(0,10) : '—'}</td>
+          <td role="cell" data-label="Action">${row.revoked_at ? 'Revoked' : action('revoke',String(row.id))}</td></tr>`)}</tbody></table>`
+        : html`<p class="empty">No tokens issued.</p>`}</section>
+    <section><h2>Webhooks</h2><form class="agent-form" method="post" action="${base}">${csrfField(csrf)}
+      <label>HTTPS endpoint (required) <input name="url" type="url" required></label>${domain}
+      <fieldset><legend>Events</legend>${events.map(event=>html`<label><input name="event" type="checkbox" value="${event}">${event}</label>`)}</fieldset>
+      <button name="action" value="register">Register webhook</button></form>
+      ${hooks.results.length ? html`<p>Disabling a webhook stops deliveries to its URL.</p>
+        <table class="agents-table" role="table"><thead><tr role="row"><th role="columnheader">Endpoint</th><th role="columnheader">Events</th><th role="columnheader">Dead</th><th role="columnheader">Action</th></tr></thead>
+        <tbody>${hooks.results.map(row=>html`<tr role="row"><td role="cell" data-label="Endpoint"><code>${row.url}</code></td><td role="cell" data-label="Events"><code>${row.events}</code></td><td role="cell" class="fixed-cell" data-label="Dead">${row.dead}</td>
+        <td role="cell" data-label="Action">${row.active ? action('disable',String(row.id)) : 'Disabled'}</td></tr>`)}</tbody></table>`
+        : html`<p class="empty">No webhooks registered.</p>`}</section></div>`;
 }
