@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.3
+
+- Refresh the workbench shell, thread and audit views, and Agent access.
+- Keep the selected review first on small screens and preserve the original approval actions.
+
 ## 0.1.2
 
 - Add a read-only agent token preset to the console and admin CLI.
