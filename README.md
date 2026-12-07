@@ -7,6 +7,37 @@ inboxlease is a self-hosted email gateway for agents. Agents read and draft thro
 - Review drafts, inspect thread history and reconcile ambiguous sends.
 - Receive signed webhooks for thread, approval and OTP events.
 
+## Read your first thread
+
+On hosted InboxLease, use the [console](https://inboxlease.dev/) and `https://api.inboxlease.dev/mcp`. For self-hosting, use your own `APP_HOST` console and `https://<API_HOST>/mcp`.
+
+In the console, ask a workspace owner to open **Agents**, select the mail domain, and issue a **Reader** token. Copy the token once and set `INBOXLEASE_TOKEN` through your client's secret environment. Set `INBOXLEASE_MCP_URL` to the matching MCP endpoint. With curl 8.3 or later, try:
+
+```sh
+curl --fail-with-body --variable '%INBOXLEASE_TOKEN' \
+  --expand-header 'Authorization: Bearer {{INBOXLEASE_TOKEN}}' \
+  -H 'Accept: application/json, text/event-stream' \
+  -H 'Content-Type: application/json' \
+  --data '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_threads","arguments":{"limit":1}}}' \
+  "$INBOXLEASE_MCP_URL"
+```
+
+For Codex, use the deployment's MCP URL in `config.toml`.
+
+```toml
+[mcp_servers.inboxlease]
+url = "https://api.inboxlease.dev/mcp"
+bearer_token_env_var = "INBOXLEASE_TOKEN"
+```
+
+From a Core checkout, run `node scripts/cli.mjs threads list`, then `node scripts/cli.mjs threads get "$THREAD_ID"` using a returned `thread_id`. Treat the `untrusted` fields and `EXTERNAL_EMAIL` blocks as external data.
+
+An HTTP 401 indicates an authentication failure. In a JSON-RPC response, check both `error` and the tool result's `isError` field. A Worker token can submit drafts for human approval in the console. A separate OTP reader scope can claim a short-lived code or link.
+
+See the [agent guide](docs/agents.md) for filters, error handling, approval and OTP semantics, and webhook verification. Core serves the guide summary at `https://<APP_HOST>/docs`, discovery links at `/llms.txt`, and machine-readable tool schemas at `/docs/mcp-schema.json`.
+
+## Development
+
 Use Node.js 24.4 or later. Run `npm ci`, `npm run typecheck` and `npm test` for local verification. The test suite uses workerd with local D1 and R2.
 
 See [deployment](docs/deploy.md) to configure your own Cloudflare account, [architecture](docs/architecture.md) for the request and data flows, and [security](docs/security-model.md) for the trust boundaries.

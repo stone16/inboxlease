@@ -3,6 +3,7 @@ import { deliverDue } from './engine/events/deliver';
 import { inbound } from './engine/inbound/handler';
 import { mcp } from './engine/mcp/server';
 import { control } from './console/routes';
+import { agentDocs } from './agent-docs';
 import { harden } from './auth/security';
 import type { Env } from './shared/tenancy';
 
@@ -18,6 +19,10 @@ export default {
       return mcp(request,env,ctx);
     }
     if (host!==env.APP_HOST) return new Response(null,{status:404});
+    if (request.method==='GET') {
+      const docs=await agentDocs(url,env.API_HOST);
+      if (docs) return docs;
+    }
     if (!env.WEBHOOK_MASTER_KEY) return harden(new Response(null,{status:503}));
     try { return harden(await control(request,env,ctx,tenantId=>ctx.waitUntil(deliverDue(env,tenantId)))); }
     catch { return harden(new Response('Request failed',{status:500})); }

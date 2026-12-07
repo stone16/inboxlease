@@ -1,13 +1,17 @@
 {
   "name": "inboxlease",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "scripts": {
-    "test": "vitest run",
+    "test": "vitest run && node --test test/cli.integration.mjs",
     "typecheck": "tsc --noEmit",
+    "cli": "node scripts/cli.mjs",
     "admin": "node --disable-warning=ExperimentalWarning scripts/run.mjs"
   },
   "license": "Apache-2.0",
   "type": "module",
+  "bin": {
+    "inboxlease": "scripts/cli.mjs"
+  },
   "dependencies": {
     "@modelcontextprotocol/server": "2.4.0",
     "hono": "4.13.23",
@@ -28,6 +32,8 @@
     "./migrations/*": "./migrations/*"
   },
   "files": [
+    "docs/agents.md",
+    "scripts/cli.mjs",
     "src",
     "migrations",
     "wrangler.example.jsonc",

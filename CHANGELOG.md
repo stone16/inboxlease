@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.4
+
+- Add an agent quickstart, public MCP reference pages and versioned tool schemas.
+- Ship a read-only CLI for listing threads and reading thread details.
+
 ## 0.1.3
 
 - Refresh the workbench shell, thread and audit views, and Agent access.
