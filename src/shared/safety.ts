@@ -39,6 +39,10 @@ export function webhookUrl(input: string, gatewayHosts: readonly string[]) {
   return url;
 }
 
+export function leadAdminUrl(value: string) {
+  return /^https:\/\/stometa\.dev\/admin\/leads\?lead=(?:[\w.!~*'()-]|%[0-9a-fA-F]{2})+$/.test(value) ? value : null;
+}
+
 export function externalBody(value: string) {
   const nonce = crypto.randomUUID();
   const body = value.replace(/<<<(?:END_)?EXTERNAL_EMAIL[^>\n]*>>>/gi, '');

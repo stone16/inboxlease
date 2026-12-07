@@ -129,7 +129,7 @@ it('isolates OTP before archive, makes it single-consumer and physically purges 
   expect(await db.prepare("SELECT raw_purged FROM messages WHERE tenant_id='ten_a' AND id=?").bind(row.id).first('raw_purged')).toBe(1);
 });
 
-it('lists and calls the seven stateless MCP tools with untrusted HTML content',async()=>{
+it('lists the stateless MCP tools and calls existing tools with untrusted HTML content',async()=>{
   await receive(contact);
   const token=id('tok');
   const secret=crypto.randomUUID().replaceAll('-','');
@@ -148,7 +148,7 @@ it('lists and calls the seven stateless MCP tools with untrusted HTML content',a
     return body.result!;
   };
   const tools=await rpc('tools/list');
-  expect(tools.tools?.map(tool=>tool.name).sort()).toEqual(['claim_thread','get_otp','get_thread','list_threads','release_thread','resolve_thread','submit_reply']);
+  expect(tools.tools?.map(tool=>tool.name).sort()).toEqual(['claim_thread','get_otp','get_thread','list_threads','release_thread','resolve_thread','set_followup','submit_reply']);
   const call=async(name:string,args:Record<string,unknown>={})=>(await rpc('tools/call',{name,arguments:args})).structuredContent!;
   await receive(contact,'sales@shop-b.example');
   const foreign=(await db.prepare("SELECT id FROM threads WHERE tenant_id='ten_b'").first<string>("id"))!;

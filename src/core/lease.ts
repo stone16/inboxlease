@@ -10,7 +10,14 @@ export function threadKey(principal: Principal, threadId: string, action = 'draf
   return [threadId, principal.tenantId, domainIds(principal, action)] as const;
 }
 
-export interface Thread {
+export interface Followup {
+  stage: string | null;
+  next_action: string | null;
+  followup_due_at: number | null;
+  lead_url: string | null;
+}
+
+export interface Thread extends Followup {
   id: string; tenant_id: string; domain_id: string; domain: string; subject: string;
   our_addr: string; counterparty: string; state: string; version: number; fence: number;
   lease_owner: string | null; lease_until: number | null; now: number; tainted: number;

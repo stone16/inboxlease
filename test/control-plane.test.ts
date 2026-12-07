@@ -449,6 +449,87 @@ it('issues read-only tokens across selected domains and rejects expired or revok
   expect((await rpc('list_threads',{})).status).toBe(401);
 });
 
+it('mirrors untrusted follow-up fields without changing mail activity',async()=>{
+  const domC='dom_'+'C'.repeat(26);
+  await db.batch([
+    db.prepare("INSERT INTO domains(id,tenant_id,name,status,created_at,updated_at) VALUES (?,'ten_a','shop-c.example','active',0,0)").bind(domC),
+    db.prepare(`INSERT INTO threads(id,tenant_id,domain_id,our_addr,counterparty,state,created_at,updated_at)
+      VALUES ('thr_c','ten_a',?,'sales@shop-c.example','buyer@customer.example','triaged',0,0)`).bind(domC),
+    db.prepare(`INSERT INTO webhooks(id,tenant_id,url,events,created_at)
+      VALUES ('whk_followup','ten_a','https://hooks.customer.example/inbox','["thread.ready","approval.requested"]',0)`),
+  ]);
+  const browser=new Browser();
+  await browser.login();
+  const path='/console/agents';
+  const issue=async(preset:string)=>{
+    const response=await browser.hit(path,{action:'issue',agent:preset,preset,domain:domA});
+    expect(response.status).toBe(200);
+    return (await response.text()).match(/ilk_tok_[A-Z0-9]{26}_[a-f0-9]{64}/)![0];
+  };
+  const workerToken=await issue('worker');
+  const readerToken=await issue('reader');
+  const call=async(name:string,args:Record<string,unknown>,bearer=workerToken)=>{
+    const response=await hit('https://api.mail-gw.example.net/mcp',{
+      method:'POST',headers:{Authorization:'Bearer '+bearer,'Content-Type':'application/json',Accept:'application/json, text/event-stream'},
+      body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}}),
+    });
+    expect(response.status).toBe(200);
+    return (await response.json<{result?:{structuredContent?:unknown;isError?:boolean}}>());
+  };
+  const thread_id='thr_a';
+  const fields={stage:'Contacted <b>now</b>',next_action:'Review <img src=x>',followup_due_at:1796607300,
+    lead_url:'https://stometa.dev/admin/leads?lead=example.com%3Aform%3ASZ-1A2B3C4D'};
+  const empty={stage:null,next_action:null,followup_due_at:null,lead_url:null};
+  const select=()=>db.prepare(`SELECT state,version,fence,lease_owner,lease_until,updated_at,last_actor,last_inbound_at,last_outbound_at
+    FROM threads WHERE tenant_id='ten_a' AND id=?`).bind(thread_id).first();
+  const before=await select();
+  const mailCount=sends.length;
+  expect(await call('get_thread',{thread_id})).toMatchObject({result:{structuredContent:{
+    tenant_slug:'shop-a',thread:{untrusted:empty},
+  }}});
+  expect(await call('set_followup',{thread_id,...fields},readerToken)).toMatchObject({result:{structuredContent:{code:'NOT_FOUND'}}});
+  for (const outside of ['thr_b','thr_c']) {
+    expect(await call('set_followup',{thread_id:outside,stage:'Denied'})).toMatchObject({result:{structuredContent:{code:'NOT_FOUND'}}});
+  }
+  expect(await call('set_followup',{thread_id})).toMatchObject({result:{structuredContent:{code:'INVALID_FOLLOWUP'}}});
+  for (const invalid of [{stage:'x'.repeat(2000)}, {next_action:'x'.repeat(2000)}, {followup_due_at:1.5},
+    ...['javascript:alert(1)','https://other.example/admin/leads?lead=test','https://user:pass@stometa.dev/admin/leads?lead=test',
+      'https://stometa.dev/admin/leads?lead=test&other=x','https://stometa.dev/admin/leads?lead=test&lead=again',
+      'https://stometa.dev/admin/leads?lead=test#fragment','https://stometa.dev/admin/leads?lead=',
+      'https://stometa.dev/administrator','https://stometa.dev/admin/%2foutside','https://stometa.dev/admin/../outside']
+      .map(lead_url=>({lead_url}))]) {
+    expect(await call('set_followup',{thread_id,...invalid})).toMatchObject({result:{isError:true}});
+  }
+  const updates=await Promise.all([call('set_followup',{thread_id,...fields}),call('set_followup',{thread_id,...fields})]);
+  for (const update of updates) expect(update).toMatchObject({result:{structuredContent:{thread_id}}});
+  expect(await call('list_threads',{state:['needs_approval']},readerToken)).toMatchObject({result:{structuredContent:{
+    tenant_slug:'shop-a',threads:[{thread_id,untrusted:fields}],
+  }}});
+  for (const path of ['/console/threads','/console/threads/thr_a']) {
+    const page=await (await browser.hit(path)).text();
+    expect(page).toContain('Contacted &lt;b&gt;now&lt;/b&gt;');
+    expect(page).toContain('Review &lt;img src=x&gt;');
+    expect(page).toContain(new Date(fields.followup_due_at*1000).toISOString());
+    expect(page).toContain(`href="${fields.lead_url}"`);
+    expect(page).not.toContain('<img src=x>');
+  }
+  expect(await call('set_followup',{thread_id,...fields})).toMatchObject({result:{structuredContent:{thread_id}}});
+  expect(await call('set_followup',{thread_id,stage:fields.stage,next_action:null})).toMatchObject({result:{structuredContent:{thread_id}}});
+  expect(await call('get_thread',{thread_id},readerToken)).toMatchObject({result:{structuredContent:{
+    thread:{untrusted:{...fields,next_action:null}},outbound:[],
+  }}});
+  const {results}=await db.prepare(`SELECT actor,domain_id,thread_id,detail FROM audit_log
+    WHERE tenant_id='ten_a' AND action='thread.set_followup'`).all<{actor:string;domain_id:string;thread_id:string;detail:string}>();
+  expect(results).toHaveLength(2);
+  for (const row of results) expect(row).toMatchObject({actor:'agent:worker',domain_id:domA,thread_id});
+  expect(results.map(row=>JSON.parse(row.detail).fields).sort((a,b)=>a.length-b.length)).toEqual([
+    ['next_action'],expect.arrayContaining(Object.keys(fields)),
+  ]);
+  expect(await select()).toEqual(before);
+  expect(await db.prepare("SELECT count(*) AS n FROM deliveries WHERE tenant_id='ten_a'").first<number>('n')).toBe(0);
+  expect(sends).toHaveLength(mailCount);
+});
+
 it('checks live membership, owner-only actions and all-device session revocation',async()=>{
   const first=new Browser();
   const second=new Browser();

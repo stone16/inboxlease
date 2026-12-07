@@ -1,8 +1,9 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { findThread, type Thread } from '../../core/lease';
+import { setFollowup } from '../../core/followup';
 import { claim, finishLease, submitReply } from '../../core/state';
-import { externalBody, truncate } from '../../shared/safety';
+import { externalBody, leadAdminUrl, truncate } from '../../shared/safety';
 import { domainIds, ToolError, type Principal } from '../../shared/tenancy';
 import { getOtp } from '../inbound/otp';
 
@@ -11,11 +12,17 @@ const short = z.string().min(1).max(254);
 const thread = z.object({thread_id:short});
 const fence = z.number().int().nonnegative();
 const tag = z.string().regex(/^[a-z0-9_-]{1,32}$/);
+const followup = z.object({
+  stage:z.string().max(120).nullable(),
+  next_action:z.string().max(1000).nullable(),
+  followup_due_at:z.number().int().min(0).max(253402300799).nullable(),
+  lead_url:z.string().max(2048).refine(value=>leadAdminUrl(value)!==null).nullable(),
+});
 const summary = z.object({
   thread_id:z.string(),domain:z.string(),our_addr:z.string(),counterparty:z.string(),state,tags:z.array(z.string()),
   priority:z.number(),tainted:z.boolean(),due_at:z.number().nullable(),
   lease:z.object({owner:z.string(),until:z.number()}).nullable(),message_count:z.number(),
-  last_inbound_at:z.number().nullable(),version:z.number(),untrusted:z.object({subject:z.string()}),
+  last_inbound_at:z.number().nullable(),version:z.number(),untrusted:followup.extend({subject:z.string()}),
 });
 const object = z.record(z.string(),z.unknown());
 const epoch = (value: number) => new Date(value * 1000).toISOString();
@@ -26,10 +33,17 @@ async function summarize(db: D1Database,row: Thread) {
   return {thread_id:row.id,domain:row.domain,our_addr:row.our_addr,counterparty:row.counterparty,state:row.state,
     tags:JSON.parse(row.tags),priority:row.priority,tainted:!!row.tainted,due_at:row.due_at,
     lease:row.lease_owner && row.lease_until ? {owner:row.lease_owner,until:row.lease_until} : null,
-    message_count:count ?? 0,last_inbound_at:row.last_inbound_at,version:row.version,untrusted:{subject:row.subject}};
+    message_count:count ?? 0,last_inbound_at:row.last_inbound_at,version:row.version,
+    untrusted:{subject:row.subject,stage:row.stage,next_action:row.next_action,
+      followup_due_at:row.followup_due_at,lead_url:row.lead_url}};
 }
 
 export function registerTools(server: McpServer, db: D1Database, principal: Principal, appHost:string, notify: () => void) {
+  async function tenantSlug() {
+    const slug=await db.prepare('SELECT slug FROM tenants WHERE id=?').bind(principal.tenantId).first<string>('slug');
+    if (!slug) throw new ToolError('NOT_FOUND');
+    return slug;
+  }
   function register<Shape extends z.ZodRawShape>(name: string, inputSchema: z.ZodObject<Shape>, outputSchema: z.ZodObject,
     run: (input: z.output<z.ZodObject<Shape>>) => Promise<unknown>) {
     server.registerTool(name,{inputSchema,outputSchema},async input => {
@@ -46,7 +60,7 @@ export function registerTools(server: McpServer, db: D1Database, principal: Prin
   register('list_threads',z.strictObject({
     state:z.array(state).max(6).default(['triaged']),domain:short.optional(),tag:tag.optional(),mine:z.boolean().optional(),
     q:z.string().max(100).optional(),limit:z.number().int().min(1).max(50).default(20),cursor:short.optional(),
-  }),z.object({threads:z.array(summary),next_cursor:z.string().nullable()}),async input => {
+  }),z.object({tenant_slug:z.string(),threads:z.array(summary),next_cursor:z.string().nullable()}),async input => {
     if (!principal.scopes.some(scope=>scope.startsWith('read:'))) throw new ToolError('SCOPE_DENIED');
     const domain=input.domain?.toLowerCase();
     if (domain && !await db.prepare(`SELECT 1 FROM domains WHERE tenant_id=?1 AND name=?2 AND status='active'
@@ -64,12 +78,13 @@ export function registerTools(server: McpServer, db: D1Database, principal: Prin
       .bind(principal.tenantId,domainIds(principal,'read'),domain ?? null,JSON.stringify(input.state),input.tag ?? null,
         input.mine ? principal.agent : null,query,input.cursor ?? null,input.limit+1).all<Thread>();
     const page=results.slice(0,input.limit);
-    return {threads:await Promise.all(page.map(row=>summarize(db,row))),next_cursor:results.length>input.limit ? page.at(-1)?.id : null};
+    return {tenant_slug:await tenantSlug(),threads:await Promise.all(page.map(row=>summarize(db,row))),
+      next_cursor:results.length>input.limit ? page.at(-1)?.id : null};
   });
   register('get_thread',z.strictObject({
     ...thread.shape,last_n:z.number().int().min(1).max(20).default(5),
     max_chars_per_message:z.number().int().min(1).max(48*1024).default(4000),
-  }),z.object({thread:summary,messages:z.array(object),outbound:z.array(object)}),async input=>{
+  }),z.object({tenant_slug:z.string(),thread:summary,messages:z.array(object),outbound:z.array(object)}),async input=>{
     const row=await findThread(db,principal,input.thread_id,'read');
     if (!row) throw new ToolError('NOT_FOUND');
     const [incoming,outbound,sent]=await db.batch<Record<string,unknown>>([
@@ -93,10 +108,15 @@ export function registerTools(server: McpServer, db: D1Database, principal: Prin
       ours:{body:truncate(String(o.body_text),input.max_chars_per_message)}}))]
       .sort((a,b)=>('sent_at' in b ? b.sent_at : b.received_at).localeCompare('sent_at' in a ? a.sent_at : a.received_at))
       .slice(0,input.last_n);
-    return {thread:await summarize(db,row),messages:timeline,outbound:outbound.results.map(o=>({
+    return {tenant_slug:await tenantSlug(),thread:await summarize(db,row),messages:timeline,outbound:outbound.results.map(o=>({
       outbound_id:o.outbound_id,status:o.status,reasons:JSON.parse(String(o.policy_reasons)),decision_note:o.decision_note,
     }))};
   });
+  register('set_followup',z.strictObject({...thread.shape,...followup.partial().shape}),
+    thread,({thread_id,...patch})=>{
+      if (!Object.keys(patch).length) throw new ToolError('INVALID_FOLLOWUP');
+      return setFollowup(db,principal,thread_id,patch);
+    });
   register('claim_thread',z.strictObject({ ...thread.shape,fence:fence.optional(),
     lease_seconds:z.number().int().min(60).max(900).default(300)}),
     z.object({fence,lease_until:z.number(),version:z.number()}),input=>claim(db,principal,input.thread_id,input.lease_seconds,input.fence));
