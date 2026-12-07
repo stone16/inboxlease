@@ -36,6 +36,8 @@ An HTTP 401 indicates an authentication failure. In a JSON-RPC response, check b
 
 See the [agent guide](docs/agents.md) for filters, error handling, approval and OTP semantics, and webhook verification. Core serves the guide summary at `https://<APP_HOST>/docs`, discovery links at `/llms.txt`, and machine-readable tool schemas at `/docs/mcp-schema.json`.
 
+Core provides an A2A JSON-RPC endpoint for checking the status of a known thread with a Reader token. Discover it at `https://<API_HOST>/.well-known/agent-card.json` and see the [thread status contract](docs/agents.md#a2a-thread-status).
+
 ## Development
 
 Use Node.js 24.4 or later. Run `npm ci`, `npm run typecheck` and `npm test` for local verification. The test suite uses workerd with local D1 and R2.

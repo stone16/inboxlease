@@ -39,15 +39,17 @@ async function seed(db) {
     .bind(domainA, fixtureBody).run();
   const hash = createHash('sha256').update(secret).digest('hex');
   const tokens = {};
-  for (const [key, name, scope, revoked] of [
+  for (const [key, name, scope, revoked, expired] of [
     ['A', 'reader', 'read:' + domainA, null],
     ['B', 'otp', 'otp:' + domainA, null],
     ['C', 'revoked', 'read:' + domainA, 1],
     ['D', 'allDomains', 'read:*', null],
+    ['E', 'draft', 'draft:' + domainA, null],
+    ['F', 'expired', 'read:' + domainA, null, 1],
   ]) {
     const id = 'tok_' + key.repeat(26);
-    await db.prepare(`INSERT INTO tokens(id,tenant_id,agent_name,secret_sha256,scopes,created_at,revoked_at)
-      VALUES (?,'tenant-a',?,?,?,0,?)`).bind(id, name, hash, JSON.stringify([scope]), revoked).run();
+    await db.prepare(`INSERT INTO tokens(id,tenant_id,agent_name,secret_sha256,scopes,created_at,revoked_at,expires_at)
+      VALUES (?,'tenant-a',?,?,?,0,?,?)`).bind(id, name, hash, JSON.stringify([scope]), revoked, expired ?? null).run();
     tokens[name] = 'ilk_' + id + '_' + secret;
   }
   return tokens;
@@ -174,4 +176,185 @@ test('anonymous agent docs and the shipped CLI agree with the local workerd MCP 
     ({ name, inputSchema, outputSchema })));
   assert.deepEqual(reference.tools.map(tool => tool.name).sort(),
     ['claim_thread','get_otp','get_thread','list_threads','release_thread','resolve_thread','set_followup','submit_reply']);
+});
+
+test('A2A v1.0.1 JSON-RPC exposes only scoped, synchronous thread status', { timeout: 180_000 }, async t => {
+  const harness = createTestHarness({ workers: [{
+    configPath: 'wrangler.example.jsonc', secrets: { WEBHOOK_MASTER_KEY: 'synthetic' },
+  }] });
+  t.after(() => harness.close());
+  await harness.listen();
+  const worker = harness.getWorker();
+  await worker.applyD1Migrations('DB');
+  const db = (await worker.getEnv()).DB;
+  const tokens = await seed(db);
+  const cardPath = '/.well-known/agent-card.json';
+  const discovery = await harness.fetch(api + cardPath);
+  assert.equal(discovery.status, 200);
+  const card = await discovery.json();
+  assert.deepEqual(card.supportedInterfaces, [{ url: api + '/a2a', protocolVersion: '1.0', protocolBinding: 'JSONRPC' }]);
+  assert.deepEqual(card.capabilities, { streaming: false, pushNotifications: false, extendedAgentCard: false });
+  assert.deepEqual(card.securitySchemes.bearerAuth, { httpAuthSecurityScheme: { scheme: 'Bearer' } });
+  assert.deepEqual(card.securityRequirements, [{ schemes: { bearerAuth: { list: [] } } }]);
+  assert.deepEqual(card.skills.map(skill => skill.id), ['thread_status_lookup']);
+  assert.equal(card.version, metadata.version);
+  assert.equal(discovery.headers.get('Cache-Control'), 'public, max-age=300');
+  assert.ok(discovery.headers.get('ETag'));
+  assert.equal((await harness.fetch(api + cardPath, { headers: { 'If-None-Match': discovery.headers.get('ETag') } })).status, 304);
+  assert.equal((await harness.fetch(app + cardPath)).status, 404);
+  assert.equal((await harness.fetch(api + '/a2a')).status, 404);
+  const schemaUrl = app + '/docs/a2a-schema.json';
+  const schemaResponse = await harness.fetch(schemaUrl);
+  assert.equal(schemaResponse.status, 200);
+  const reference = await schemaResponse.json();
+  assert.equal(reference.version, card.version);
+  assert.equal(reference.protocolVersion, card.supportedInterfaces[0].protocolVersion);
+  assert.equal(reference.endpoint, card.supportedInterfaces[0].url);
+  assert.equal(reference.agentCard, api + cardPath);
+  assert.equal(reference.skill.id, card.skills[0].id);
+  assert.equal(reference.skill.mediaType, card.defaultInputModes[0]);
+  assert.deepEqual(reference.skill.inputSchema.required, ['threadId']);
+  const llms = await (await harness.fetch(app + '/llms.txt')).text();
+  assert.ok(llms.includes(schemaUrl) && llms.includes(reference.agentCard));
+
+  function call(method, params, headers = {}, body = JSON.stringify({ jsonrpc: '2.0', id: 'rpc-id', method, params })) {
+    const requestHeaders = new Headers({
+      'A2A-Version': '1.0', 'Content-Type': 'application/json', Authorization: 'Bearer ' + tokens.reader, ...headers,
+    });
+    if (headers['A2A-Version'] === null) requestHeaders.delete('A2A-Version');
+    return harness.fetch(api + '/a2a', { method: 'POST', body, headers: requestHeaders });
+  }
+  const message = threadId => ({ messageId: 'client-id', role: 'ROLE_USER', parts: [{ data: { threadId } }] });
+  async function rpc(method, params, headers) {
+    const response = await call(method, params, headers);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('Content-Type'), /^application\/json/);
+    const reply = await response.json();
+    assert.equal(reply.jsonrpc, '2.0');
+    assert.equal(reply.id, 'rpc-id');
+    return reply;
+  }
+  async function lookup(id, headers) {
+    const reply = await rpc('SendMessage', { message: message(id) }, headers);
+    const { messageId, contextId, ...payload } = reply.result.message;
+    assert.ok(messageId && contextId);
+    assert.deepEqual(Object.keys(reply.result), ['message']);
+    assert.equal(payload.role, 'ROLE_AGENT');
+    assert.deepEqual(payload.parts, [{ mediaType: 'application/json', data: payload.parts[0].data }]);
+    assert.deepEqual(Object.keys(payload).sort(), ['parts', 'role']);
+    return payload.parts[0].data;
+  }
+  const before = await db.prepare("SELECT * FROM threads WHERE id='thread-2'").first();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.deepEqual(await lookup('thread-2'), { found: true, threadId: 'thread-2', state: 'triaged' });
+  }
+  assert.deepEqual(await db.prepare("SELECT * FROM threads WHERE id='thread-2'").first(), before);
+  for (const id of ['missing','thread-outside-domain','thread-outside-tenant']) {
+    assert.deepEqual(await lookup(id), { found: false });
+  }
+  for (const id of ['thread-disabled','thread-outside-tenant']) {
+    assert.deepEqual(await lookup(id, { Authorization: 'Bearer ' + tokens.allDomains }), { found: false });
+  }
+  for (const token of ['', 'invalid', tokens.revoked, tokens.expired]) {
+    const denied = await call('ListTasks', {}, { Authorization: token && 'Bearer ' + token });
+    assert.equal(denied.status, 401);
+    assert.equal(denied.headers.get('WWW-Authenticate'), 'Bearer');
+  }
+  for (const token of [tokens.otp, tokens.draft]) {
+    assert.equal((await call('ListTasks', {}, { Authorization: 'Bearer ' + token })).status, 403);
+  }
+  assert.deepEqual((await rpc('ListTasks')).result, { tasks: [], pageSize: 50, totalSize: 0, nextPageToken: '' });
+  assert.deepEqual((await rpc('ListTasks', {
+    tenant: '', contextId: 'context', status: 'TASK_STATE_WORKING', pageSize: 1, pageToken: '',
+    includeArtifacts: false, historyLength: 0, statusTimestampAfter: '2000-01-01T00:00:00Z',
+  })).result, { tasks: [], pageSize: 1, totalSize: 0, nextPageToken: '' });
+  for (const [method, params, code] of [
+    ['GetTask', { id: 'thread-2', historyLength: 0 }, -32001],
+    ['CancelTask', { id: 'other-task' }, -32001],
+    ['SendMessage', { message: { ...message('thread-2'), taskId: 'thread-2' } }, -32001],
+    ['SendMessage', { message: { ...message('thread-2'), parts: [{ text: 'test' }] } }, -32005],
+    ['SendMessage', { message: { ...message('thread-2'), parts: [{ data: { threadId: 'thread-2', body: true } }] } }, -32602],
+    ['SendMessage', { tenant: 'tenant-a', message: message('thread-2') }, -32602],
+    ['GetTask', {}, -32602],
+    ['CancelTask', { id: '' }, -32602],
+    ['ListTasks', { pageToken: 'invented' }, -32602],
+    ['ListTasks', { pageSize: 0 }, -32602],
+    ['ListTasks', { pageSize: 101 }, -32602],
+    ['ListTasks', { status: 'working' }, -32602],
+    ['ListTasks', { historyLength: -1 }, -32602],
+    ['ListTasks', { statusTimestampAfter: 'bad' }, -32602],
+    ['ListTasks', { includeArtifacts: 'false' }, -32602],
+    ['message/send', {}, -32601],
+    ...['SendStreamingMessage','SubscribeToTask','GetExtendedAgentCard'].map(method => [method, {}, -32004]),
+    ...['CreateTaskPushNotificationConfig','GetTaskPushNotificationConfig','ListTaskPushNotificationConfigs',
+      'DeleteTaskPushNotificationConfig'].map(method => [method, {}, -32003]),
+  ]) {
+    const { error } = await rpc(method, params);
+    assert.equal(error.code, code, method);
+    assert.ok(error.data.every(detail => detail['@type']));
+  }
+  for (const version of ['', '0.3', '1.0.1', '2.0']) {
+    assert.equal((await rpc('ListTasks', {}, { 'A2A-Version': version })).error.code, -32009);
+  }
+  assert.equal((await rpc('ListTasks', {}, { 'A2A-Version': null })).error.code, -32009);
+  assert.equal((await rpc('ListTasks', {}, { 'Content-Type': 'text/plain' })).error.code, -32005);
+  for (const [body, code] of [['{', -32700], ['{}', -32600], ['[]', -32600]]) {
+    const reply = await (await call(null, null, {}, body)).json();
+    assert.equal(reply.id, null);
+    assert.equal(reply.error.code, code);
+  }
+  assert.equal((await call(null, null, {}, ' '.repeat(65537))).status, 413);
+
+  const sdkPython = process.env.INBOXLEASE_A2A_SDK_PYTHON;
+  const tckCheckout = process.env.INBOXLEASE_A2A_TCK;
+  if (!sdkPython && !tckCheckout) return;
+  let tckMode = false;
+  const bridge = createServer(async (req, res) => {
+    try {
+      const path = tckMode && req.url === '/a2a/' ? '/a2a' : req.url;
+      if (path !== cardPath && path !== '/a2a') return res.writeHead(404).end();
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const { host, ...headers } = req.headers;
+      // The pinned TCK does not consume its documented auth variables.
+      if (tckMode && path === '/a2a') headers.authorization ??= 'Bearer ' + tokens.reader;
+      const response = await harness.fetch(api + path, {
+        method: req.method, headers, body: req.method === 'POST' ? Buffer.concat(chunks) : undefined,
+      });
+      const responseHeaders = Object.fromEntries(response.headers);
+      if (tckMode && path === cardPath && response.ok) {
+        const card = await response.json();
+        card.supportedInterfaces[0].url = loopback + '/a2a';
+        delete responseHeaders['content-length'];
+        return res.writeHead(response.status, responseHeaders).end(JSON.stringify(card));
+      }
+      res.writeHead(response.status, responseHeaders);
+      res.end(Buffer.from(await response.arrayBuffer()));
+    } catch {
+      res.writeHead(500).end();
+    }
+  }).listen(0, '127.0.0.1');
+  await once(bridge, 'listening');
+  t.after(() => new Promise(resolve => bridge.close(resolve)));
+  const loopback = 'http://127.0.0.1:' + bridge.address().port;
+  if (sdkPython) {
+    const result = await exec(sdkPython, ['test/a2a-sdk.py', loopback, api], {
+      env: { ...process.env, A2A_AUTH_TOKEN: tokens.reader }, timeout: 15_000,
+    });
+    t.diagnostic(result.stdout.trim());
+  }
+  if (tckCheckout) {
+    tckMode = true;
+    const tckPython = process.env.INBOXLEASE_A2A_TCK_PYTHON;
+    const result = await exec(tckPython || 'uv', [...(tckPython ? [] : ['run', '--locked', 'python']), 'run_tck.py',
+      '--sut-host', loopback, '--transport', 'jsonrpc', '--', '-rs'], {
+      cwd: tckCheckout,
+      timeout: 120_000, maxBuffer: 4 * 1024 * 1024,
+    }).catch(error => {
+      t.diagnostic(error.stdout || '');
+      t.diagnostic(error.stderr || '');
+      throw new Error('Pinned upstream TCK exited with code ' + error.code);
+    });
+    t.diagnostic(result.stdout.trim());
+  }
 });

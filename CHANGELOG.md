@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5
+
+- Add Agent Card discovery and a scoped A2A JSON-RPC lookup for the status of a known thread.
+
 ## 0.1.4
 
 - Add an agent quickstart, public MCP reference pages and versioned tool schemas.

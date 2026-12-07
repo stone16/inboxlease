@@ -25,10 +25,10 @@ it('freezes statement-level tenancy exemptions',()=>{
   const exemptions=files.flatMap(file=>[...sources["../src/"+file].matchAll(/\/\* tenancy: ([a-z-]+) \*\//g)]
     .map(match=>file+':'+match[1])).sort();
   expect(exemptions).toEqual([
-    'auth/identity.ts:auth-token',
+    'auth/bearer.ts:auth-token','auth/identity.ts:auth-token',
     'auth/signup.ts:auth-signup','auth/signup.ts:auth-signup','auth/signup.ts:auth-signup',
     'engine/cron.ts:cron-global','engine/cron.ts:cron-global','engine/cron.ts:cron-global','engine/cron.ts:cron-global',
-    'engine/events/deliver.ts:cron-global','engine/inbound/handler.ts:inbound-resolve','engine/mcp/server.ts:auth-token','engine/outbound/dispatch.ts:cron-global',
+    'engine/events/deliver.ts:cron-global','engine/inbound/handler.ts:inbound-resolve','engine/outbound/dispatch.ts:cron-global',
   ]);
 });
 

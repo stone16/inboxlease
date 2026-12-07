@@ -14,6 +14,9 @@ Open **Agents** as a workspace owner, select an active mail domain, and issue a 
 | App | GET `/docs` | Anonymous setup guide |
 | App | GET `/llms.txt` | Anonymous discovery links |
 | App | GET `/docs/mcp-schema.json` | Anonymous machine reference containing the Core version and eight tool definitions |
+| App | GET `/docs/a2a-schema.json` | Anonymous machine reference for the thread status skill |
+| API | GET `/.well-known/agent-card.json` | Anonymous Agent Card |
+| API | POST `/a2a` | A2A JSON-RPC with a scoped bearer token and `A2A-Version: 1.0` |
 | API | GET `/healthz` | Anonymous health check |
 | API | POST `/mcp` | Scoped Bearer token, MCP Streamable HTTP |
 
@@ -60,3 +63,43 @@ Set `THREAD_ID` to a `thread_id` returned by list. List defaults to triaged thre
 - Worker tokens can claim a thread and submit a draft using the current lease fence, thread version and an idempotency key. Submission holds the message for a human to approve or reject in the console. A queued reply is awaiting dispatch. A human must reconcile ambiguous send outcomes.
 - `get_otp` claims the newest matching unexpired code or link in a scoped domain. Use recipient and sender-domain filters when known. Only the claiming agent can retrieve that claim again, for up to 60 seconds while valid. OTPs expire ten minutes after receipt. Keep values out of logs, and treat `NOT_FOUND` as no visible claimable OTP.
 - Webhooks deliver `thread.ready`, `approval.requested` and `otp.received`. Use the receiver's signing secret from registration to verify the Standard Webhooks headers `webhook-id`, `webhook-timestamp` and `webhook-signature` against the raw body. Check timestamp freshness and deduplicate by delivery ID. Read threads or claim OTPs through MCP with a separate scoped token.
+
+## A2A thread status
+
+Discover the API URL and Bearer scheme from `GET /.well-known/agent-card.json`
+on the API host. Send the Reader token in the `Authorization: Bearer` header,
+`Content-Type: application/json`, and `A2A-Version: 1.0`. Use the registered
+`thread_status_lookup` skill with a known InboxLease thread ID. The token
+determines the workspace and accessible active domains.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": "request-1",
+  "method": "SendMessage",
+  "params": {
+    "message": {
+      "messageId": "client-message-1",
+      "role": "ROLE_USER",
+      "parts": [{"data": {"threadId": "thread-fixture"}}]
+    }
+  }
+}
+```
+
+The synchronous `result.message` has role `ROLE_AGENT` and one JSON data part
+containing `{"found":true,"threadId":"thread-fixture","state":"triaged"}`.
+Unknown threads, threads outside the token scope and disabled domains yield
+`{"found":false}`. Outbound drafts still require human approval in the console.
+
+`GetTask`, `CancelTask` and `SendMessage` targeting a task return
+`-32001`, since the lookup creates only a Message. `ListTasks` returns an
+empty page with `tasks`, `pageSize`, `totalSize` and `nextPageToken`. Streaming,
+subscriptions and the extended card return `-32004`. All four push configuration
+methods return `-32003`. Missing or invalid tokens return HTTP 401 and a token
+without a read scope returns HTTP 403. A missing, empty or unsupported
+`A2A-Version` returns `-32009` for a valid JSON-RPC request.
+
+The machine reference at `https://<APP_HOST>/docs/a2a-schema.json` describes
+the skill data. The envelope and Message fields follow the
+[A2A v1.0.1 protocol definition](https://github.com/a2aproject/A2A/blob/v1.0.1/specification/a2a.proto).
