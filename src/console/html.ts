@@ -237,12 +237,14 @@ dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px}dt{color:var(
 
 .mailboxes a,.mail-rows a{text-decoration:none}
 .mailboxes a:hover,.mail-rows a:hover,.mailboxes a:focus-visible,.mail-rows a:focus-visible{text-decoration:underline}
-.mailboxes li>a{display:flex;justify-content:space-between;gap:4px;align-items:center;padding-inline:6px;border-inline-start:2px solid transparent}
+.mailboxes li>a{display:flex;justify-content:flex-start;gap:4px;align-items:center;padding-inline:6px;border-inline-start:2px solid transparent}
 .mailboxes li>a[aria-current]{border-inline-start-color:var(--il-primary);background:var(--il-muted)}
+.mailboxes a .stamp{margin-inline-start:auto}
 .mail-rows li{border-inline-start:3px solid transparent;padding:6px 8px}
 .mail-rows li:has([aria-current]){border-inline-start-color:var(--il-primary)}
 .mail-rows .thread-badges:empty{display:none}
 .row-signals,.quota-chips{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.stamp,.row-signals>span,.mailboxes li>a{position:relative}
 .row-signals .glyph{vertical-align:middle}
 .queue .decision:has(.decision-actions){padding-bottom:0}
 .agent-form .token-fields{border:0;padding:0;margin:0;min-inline-size:0}
@@ -280,17 +282,22 @@ dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px}dt{color:var(
 .review-context .review-meta{margin:0;font-size:.8125rem}
 .review-message-actions>:is(a,details){font-size:.8125rem}
 .review-message-actions summary{margin:0;align-content:center}
-.queue .envelope,.queue .draft{margin-block:8px;padding:8px}
+.queue .envelope,.queue .draft{margin-block:4px 6px;padding:6px 8px}
 .queue #review .decision,.queue .reject-panel{margin-block-start:6px}
 .queue #review .decision{padding-block:4px}
 .queue .decision-actions{margin-block-start:4px}
-.queue .envelope pre,.queue .draft pre{margin-block-start:6px}
+.queue .envelope pre,.queue .draft pre{margin-block-start:4px}
+main:has(.queue){padding-block:8px}
+main:has(.queue)>h1{margin-block-end:6px}
+main:has(.agent-form){padding-block-start:14px}
+@media(min-width:768px){main:has(.agent-form)>h1{margin-block-end:8px}}
 .queue .review-heading h2{font-size:1.25rem}
 .queue-list a{padding-block:6px}
 .queue #review>details>summary{margin-top:4px}
-.stack:has(.agent-form)>*+*{margin-block-start:16px}
+.stack:has(.agent-form)>*+*{margin-block-start:12px}
 main:has(.agent-form) h2{margin-block-end:6px}
-main:has(.agent-form) .scopes small{display:block}
+main:has(.agent-form) table :is(th,td){padding-block:5px}
+main:has(.agent-form) .agent-form label{margin-block:4px}
 .agent-form button{margin-top:4px}
 .mail-shell h1+ .mail-empty,.mail-empty h2{margin-block-end:4px}
 .mail-reading .envelope{padding:8px}
@@ -310,7 +317,9 @@ main:has(.agent-form) .scopes small{display:block}
   .review-heading .queue-jump{white-space:nowrap;font-size:.8125rem}
   .queue .decision-actions{display:flex}
   .queue .decision-actions>*{flex:1 1 auto;width:auto}
-  .queue{gap:12px}
+  .queue{gap:8px}
+  main:has(.agent-form){padding-block-start:8px}
+  main:has(.agent-form) .scopes small{display:block}
   .queue-list a{padding:4px 8px}
   .queue-list h2{margin-block-end:4px}
   .mail-rows li{padding-block:4px}

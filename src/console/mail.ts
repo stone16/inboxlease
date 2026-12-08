@@ -131,7 +131,7 @@ export async function mail(env:Env,member:Member,base:string,url:URL,csrf:string
       ${write}<ul><li><a href="${filterLink('mailbox')}" ${current('mailbox',null)}>${glyph('inbox')} All mail</a></li></ul>
       ${domains.results.map(domain=>{
         const group=addresses.results.filter(address=>address.name===domain.name);
-        return html`<h2>${domain.name}</h2>${group.length ? html`<ul>${group.map(item=>html`
+        return html`${group.length!==1 ? html`<h2>${domain.name}</h2>` : ''}${group.length ? html`<ul>${group.map(item=>html`
           <li><a href="${filterLink('mailbox',item.our_addr)}" ${current('mailbox',item.our_addr)}><span>${glyph('mail')} ${item.our_addr}</span>
           ${item.pending ? html`<span class="stamp neutral">${item.pending}<span class="sr-only"> triaged</span></span>` : ''}</a></li>`)}</ul>` :
           html`<p class="muted">No mailboxes yet</p>`}`;
