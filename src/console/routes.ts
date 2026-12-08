@@ -7,6 +7,7 @@ import { ToolError,type Env } from '../shared/tenancy';
 import { agents,agentAction,webhooks } from './agents';
 import { csrfField,displayWord,html,page,problem,redirect } from './html';
 import { queue,workspaceUsage } from './queue';
+import { topics } from './mail-signals';
 import { message } from './threads';
 import { billingPath,inactiveDomains,mail,mailFilters,query,type SendForm } from './mail';
 
@@ -166,6 +167,18 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
         if (category!==null && category!=='primary' && category!=='updates') throw new ToolError('INVALID_DECISION');
         const tags=(key:string)=>form.get(key)?.slice(0,500).split(',').map(tag=>tag.trim().slice(0,48)).filter(Boolean);
         await labelThread(env.DB,human,{id:thread[1],version,category:category ?? undefined,tags_add:tags('tags_add'),tags_remove:tags('tags_remove')});
+      } else if (action==='topic') {
+        const topic=form.get('topic') ?? '';
+        const mode=form.get('topic_mode');
+        if (!Object.hasOwn(topics,topic) || (mode!=='add' && mode!=='hide' && mode!=='auto')) {
+          throw new ToolError('INVALID_DECISION');
+        }
+        const showTopic='topic:'+topic;
+        const hideTopic='hide-topic:'+topic;
+        await labelThread(env.DB,human,{id:thread[1],version,
+          tags_add:mode==='auto' ? [] : [mode==='add' ? showTopic : hideTopic],
+          tags_remove:mode==='auto' ? [showTopic,hideTopic] : [mode==='add' ? hideTopic : showTopic],
+          requireAllTags:true});
       } else {
         if (action!=='force_release' && action!=='close') throw new ToolError('INVALID_DECISION');
         await manageThread(env.DB,human,{id:thread[1],action,version,reason:form.get('reason')?.slice(0,500) ?? ''});
@@ -177,9 +190,9 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
     if (area==='queue') return render('Review',await queue(env,member,url,csrf));
     if (area==='usage') return render('Usage',await workspaceUsage(env.DB,member.tenant_id,base));
     if (thread) return await renderMail(thread[1] ? {thread:thread[1]} : undefined);
-    const msg=/^messages\/([a-zA-Z0-9_-]+)(\/raw)?$/.exec(area);
+    const msg=/^messages\/([a-zA-Z0-9_-]+)(?:\/(raw|preview\/[0-9]))?$/.exec(area);
     if (msg) {
-      const result=await message(env,member.tenant_id,base,msg[1],!!msg[2]);
+      const result=await message(env,member.tenant_id,base,msg[1],msg[2]);
       return !result ? missing() : result instanceof Response ? result : render('Message',result);
     }
     if (area==='domains') {
@@ -213,6 +226,7 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
       INVALID_WEBHOOK_URL:'Check the webhook URL requirements.',
       INVALID_TOKEN:'Check the agent name and domain.',
       INVALID_WEBHOOK:'Check the webhook domains and events.',
+      TAG_LIMIT:'Remove a thread tag before adding another topic rule.',
     };
     if (error.code==='QUOTA_EXCEEDED' && (metric==='tokens' || metric==='webhooks')) {
       copy.QUOTA_EXCEEDED=`This workspace has reached its active ${metric==='tokens'?'token':'webhook'} limit. Check the quotas on this page.`;

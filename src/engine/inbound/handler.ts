@@ -1,3 +1,4 @@
+import { pngPreview,PREVIEW_PARTS,PREVIEW_SOURCE_BYTES } from '../../shared/png-preview';
 import PostalMime from 'postal-mime';
 import { recordInbound } from '../../core/state';
 import { subjectKey } from '../../core/policy';
@@ -119,10 +120,13 @@ export async function inbound(message: Pick<ForwardableEmailMessage,'to'|'from'|
     [...refs,...(irt ? [irt] : [])]);
   const addresses = (items: {address?: string}[] | undefined) =>
     JSON.stringify((items ?? []).slice(0,50).map(item => mailbox(item.address ?? '')).filter(Boolean));
-  const attachments = (parsed?.attachments ?? []).slice(0,50).map(item => ({
-    name:otp ? '' : truncate(item.filename ?? '',256),
+  const attachments = otp ? [] : (parsed?.attachments ?? []).slice(0,50).map((item,index) => ({
+    name:truncate(item.filename ?? '',256),
     content_type:/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(item.mimeType) ? item.mimeType : 'application/octet-stream',
     size: typeof item.content==='string' ? item.content.length : item.content.byteLength,
+    ...(item.related || item.disposition==='inline' ? {inline:true} : {}),
+    ...(index<PREVIEW_PARTS && message.rawSize<=PREVIEW_SOURCE_BYTES && parseStatus==='ok' && !tainted &&
+      item.mimeType==='image/png' && pngPreview(item.content) ? {preview:true} : {}),
   }));
   let recorded: boolean;
   try {

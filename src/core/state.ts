@@ -291,22 +291,24 @@ export async function humanReply(db:D1Database,human:Human,input:HumanSend & {
 }
 
 export async function labelThread(db:D1Database,human:Human,input:{
-  id:string;version:number;category?:Category;tags_add?:string[];tags_remove?:string[];
+  id:string;version:number;category?:Category;tags_add?:string[];tags_remove?:string[];requireAllTags?:boolean;
 }) {
   const tenant=human.tenantId;
   const row=await db.prepare('SELECT tags FROM threads WHERE tenant_id=? AND id=?').bind(tenant,input.id).first<string>('tags');
   if (row===null) throw new ToolError('NOT_FOUND');
   const tags=[...new Set([...JSON.parse(row) as string[],...input.tags_add ?? []])]
-    .filter(tag=>!input.tags_remove?.includes(tag)).slice(0,20);
+    .filter(tag=>!input.tags_remove?.includes(tag));
+  if (input.requireAllTags && tags.length>20) throw new ToolError('TAG_LIMIT');
+  const saved=JSON.stringify(tags.slice(0,20));
   const audit=id('aud');
   const [receipt]=await db.batch([
     db.prepare(`INSERT INTO audit_log(id,tenant_id,at,actor,action,domain_id,thread_id,detail)
       SELECT ?1,tenant_id,unixepoch(),?2,'thread.label',domain_id,id,json_object('category',COALESCE(?3,category),'tags',json(?4))
       FROM threads WHERE tenant_id=?5 AND id=?6 AND version=?7`)
-      .bind(audit,'human:'+human.userId,input.category ?? null,JSON.stringify(tags),tenant,input.id,input.version),
+      .bind(audit,'human:'+human.userId,input.category ?? null,saved,tenant,input.id,input.version),
     db.prepare(`UPDATE threads SET category=COALESCE(?1,category),tags=?2,version=version+1
       WHERE tenant_id=?3 AND id=?4 AND EXISTS (SELECT 1 FROM audit_log WHERE tenant_id=?3 AND id=?5)`)
-      .bind(input.category ?? null,JSON.stringify(tags),tenant,input.id,audit),
+      .bind(input.category ?? null,saved,tenant,input.id,audit),
   ]);
   if (!receipt.meta.changes) throw new ToolError('STALE_CONTEXT');
 }

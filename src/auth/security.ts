@@ -38,13 +38,13 @@ export async function checkedForm(request:Request,env:Env) {
     timingSafeEqual(Buffer.from(expected),Buffer.from(supplied)) ? form : null;
 }
 
-export function harden(response:Response) {
+export function harden(response:Response,mailImages=false) {
   const headers=new Headers(response.headers);
   headers.set('Cache-Control','no-store, private');
   headers.set('X-Frame-Options','DENY');
   headers.set('X-Content-Type-Options','nosniff');
   headers.set('Referrer-Policy','strict-origin');
   headers.set('Strict-Transport-Security','max-age=31536000');
-  headers.set('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+  headers.set('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"+(mailImages ? "; img-src 'self'" : ""));
   return new Response(response.body,{status:response.status,headers});
 }

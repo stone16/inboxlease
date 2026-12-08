@@ -1,3 +1,4 @@
+import { glyph } from './icons';
 import { html,raw } from 'hono/html';
 import type { HtmlEscapedString } from 'hono/utils/html';
 import type { Member } from '../auth/identity';
@@ -154,7 +155,37 @@ dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px}dt{color:var(
 .mail-layout{display:grid;gap:16px}
 .mail-layout>section,.mail-layout>aside{min-width:0;overflow-wrap:anywhere}
 .mailboxes ul,.mail-rows{list-style:none;padding:0}
-.mail-rows li{display:grid;gap:4px;border-block-end:1px solid var(--il-line);padding:12px;background:var(--il-card)}
+.mail-rows li{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;align-items:start;border-block-end:1px solid var(--il-line);padding:10px;background:var(--il-card)}
+.mail-row-meta{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 8px;font-size:.8125rem;color:var(--il-meta)}
+.mail-row-meta time{white-space:nowrap}
+.glyph{display:inline-block;width:1em;height:1em;vertical-align:-.15em;flex:none}
+.monogram{display:grid;place-items:center;flex:none;width:2rem;height:2rem;border:1px solid var(--il-line);border-radius:50%;
+  color:var(--il-ink);background:var(--il-muted);font-size:.75rem;font-weight:700;letter-spacing:.02em}
+.monogram.tone-1{background:color-mix(in srgb,var(--il-primary) 15%,var(--il-card))}
+.monogram.tone-2{background:var(--il-warning-bg)}
+.monogram.tone-3{background:color-mix(in srgb,var(--il-ink) 12%,var(--il-card))}
+.reading-title{display:flex;align-items:flex-start;gap:12px}
+.reading-title .monogram{width:2.6rem;height:2.6rem}
+.reading-title h1{margin-bottom:4px}
+.reading-title p{margin-block:0}
+.thread-badges{display:flex;gap:2px 5px;flex-wrap:wrap}
+.stamp.topic{color:var(--il-primary);background:color-mix(in srgb,var(--il-primary) 9%,var(--il-card))}
+.mail-empty{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.mail-empty>div{flex:1 1 12rem}
+.empty-art{width:7rem;flex:none;color:var(--il-primary)}
+.art-fill{fill:var(--il-muted)}
+.attachment-group{margin-top:14px}
+.attachment-group h3{font-size:.9rem;margin-bottom:6px}
+.attachment-grid{list-style:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:8px;padding:0;margin:0}
+.attachment-card{background:var(--il-bg);border:1px solid var(--il-line);border-radius:4px;padding:8px}
+.attachment-meta{display:flex;gap:8px;align-items:start}
+.attachment-meta>div{min-width:0;overflow-wrap:anywhere}
+.attachment-meta>.glyph{margin-top:3px;color:var(--il-primary)}
+.attachment-card small{display:block;color:var(--il-meta)}
+.attachment-card details{margin-top:5px}
+.attachment-card img{display:block;max-width:100%;max-height:10rem;width:auto;height:auto;object-fit:contain;margin-top:6px}
+.blocked-images{color:var(--il-meta);font-size:.875rem}
+@media(forced-colors:active){.monogram,.stamp.topic,.attachment-card{border-color:CanvasText}}
 .mail-rows a{font-weight:650}
 .mail-rows li:has([aria-current]){background:var(--il-muted);border-inline-start:3px solid var(--il-primary)}
 .mail-layout [aria-current]{text-decoration:underline;font-weight:700}
@@ -195,6 +226,7 @@ dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px}dt{color:var(
   .compact-write{display:block}
   .mail-back,.mail-back:focus{position:static;clip-path:none;display:block;padding:10px 16px}
   .mail-rows a,.write-link{min-height:44px}
+  .mail-rows a{display:flex;align-items:center}
   .mail-filters select,.mail-filters input{min-height:44px}
 }
 
@@ -206,7 +238,8 @@ export function displayWord(value:string) {
 export const csrfField=(csrf:string)=>html`<input type="hidden" name="csrf" value="${csrf}">`;
 export async function page(title:string,content:HtmlEscapedString|Promise<HtmlEscapedString>,csrf:string,member?:Member,magic=true,status=200,options:{area?:string;back?:string;heading?:string;session?:boolean;mail?:boolean;billing?:string;review?:number}={}) {
   const base=member ? '/t/'+member.slug+'/console' : '';
-  const navLink=(area:string,label:string)=>html`<a href="${base}/${area}" ${options.area===area ? html`aria-current="page"` : ""}>${label}</a>`;
+  const navLink=(area:string,label:string,icon?:'inbox'|'review')=>
+    html`<a href="${base}/${area}" ${options.area===area ? html`aria-current="page"` : ""}>${icon ? glyph(icon) : ''}${icon ? ' ' : ''}${label}</a>`;
   return new Response(String(await html`<!doctype html><html lang="en"><meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1"><title>${title} · InboxLease</title>
   <style>${raw(css)}</style><body class="${options.mail ? 'mail-shell' : ''}">
@@ -214,8 +247,8 @@ export async function page(title:string,content:HtmlEscapedString|Promise<HtmlEs
   ${member ? html`<span class="workspace"><code>${member.slug}</code> · ${displayWord(member.role)}</span>` : ""}
   ${magic && (member || options.session) ? html`<details class="session"><summary>Session</summary><form action="/auth/logout" method="post">${csrfField(csrf)}<button>Sign out</button>
     <button name="all" value="yes">Sign out all devices</button></form></details>` : ""}
-  </header>${member ? html`<nav aria-label="Workspace">${navLink('threads','Mail')}${navLink('queue','Review'+(options.review===undefined ? '' : ' ('+options.review+')'))}
-  <div class="workspace-settings"><span>Settings</span>
+  </header>${member ? html`<nav aria-label="Workspace">${navLink('threads','Mail','inbox')}${navLink('queue','Review'+(options.review===undefined ? '' : ' ('+options.review+')'),'review')}
+  <div class="workspace-settings"><span>${glyph('settings')} Settings</span>
   ${member.role==='owner' ? html`${navLink('domains','Domains')}${navLink('agents','API keys')}${navLink('webhooks','Webhooks')}` : ''}
   ${navLink('usage','Usage')}${options.billing ? html`<a href="${options.billing}">Billing</a>` : ''}</div></nav>` : ''}
   <main id="main" tabindex="-1" class="${status>=400 && !options.mail?"problem":""}">

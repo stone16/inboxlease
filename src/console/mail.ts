@@ -2,12 +2,17 @@ import type { Member } from '../auth/identity';
 import { randomToken } from '../auth/security';
 import { leadAdminUrl,mailbox } from '../shared/safety';
 import type { Env,ToolError } from '../shared/tenancy';
+import { attachmentCards,canReadRaw,otpPlaceholder,type MailEntities } from './attachments';
+import { emptyArt,glyph,monogram } from './icons';
+import { attributeProjection,attributes,topicProjection,topics } from './mail-signals';
 import { csrfField,displayWord,html,envelope } from './html';
 
 export type SendForm = {key:string;body:string;fromLocal?:string;domain?:string;to?:string;subject?:string;error?:ToolError};
-const keys=['mailbox','category','tag','state','q','domain','agent','after'];
+const keys=['mailbox','category','tag','state','q','domain','agent','after','topic','flag'];
 const states=['triaged','claimed','needs_approval','waiting_reply','resolved','ignored'];
 const categories=['primary','updates'];
+const identityProjection=`COALESCE((SELECT NULLIF(m.from_addr,'') FROM messages m WHERE m.tenant_id=t.tenant_id AND m.thread_id=t.id
+        ORDER BY m.received_at DESC,m.id DESC LIMIT 1),t.counterparty) AS identity`;
 export function mailFilters(url:URL) {
   const params=new URLSearchParams();
   for (const key of keys) {
@@ -22,10 +27,10 @@ export function billingPath(env:Env) {
 }
 export function inactiveDomains(env:Env,base:string,owner:boolean) {
   const support=mailbox(env.SUPPORT_EMAIL ?? '');
-  return html`<section class="empty"><p>No mail domain is active for this workspace yet.</p><ol>
+  return html`<section class="empty mail-empty">${emptyArt('domain')}<div><p>No mail domain is active for this workspace yet.</p><ol>
     <li>Review SPF, DKIM and DMARC requirements ${owner ? html`in <a href="${base}/domains">Domains</a>` : 'with the workspace owner'}.</li>
     <li>Ask a service administrator to activate a domain.</li><li>Mail will appear here after activation.</li></ol>
-    ${support ? html`<p><a href="mailto:${support}">Contact support</a></p>` : ''}</section>`;
+    ${support ? html`<p><a href="mailto:${support}">Contact support</a></p>` : ''}</div></section>`;
 }
 const options=(values:string[],selected:string|null,words=false)=>values.map(value=>html`<option value="${value}"
   ${value===selected ? html`selected` : ''}>${words ? displayWord(value) : value}</option>`);
@@ -72,20 +77,25 @@ export async function mail(env:Env,member:Member,base:string,url:URL,csrf:string
       WHERE t.tenant_id=? AND d.status='active' AND t.channel='email' GROUP BY d.name,t.our_addr ORDER BY d.name,t.our_addr`)
       .bind(tenant).all<{name:string;our_addr:string;pending:number}>(),
     db.prepare(`SELECT j.value AS tag FROM threads t,json_each(t.tags) j
-      WHERE t.tenant_id=? AND j.type='text' GROUP BY j.value ORDER BY count(*) DESC,j.value LIMIT 20`)
+      WHERE t.tenant_id=? AND j.type='text' AND j.value NOT GLOB 'topic:*' AND j.value NOT GLOB 'hide-topic:*' GROUP BY j.value ORDER BY count(*) DESC,j.value LIMIT 20`)
       .bind(tenant).all<{tag:string}>(),
   ]);
   const lower=Date.parse(params.get('after') ?? '')/1000;
-  const {results}=await db.prepare(`SELECT t.id,t.subject,t.state,t.our_addr,t.counterparty,t.tags,t.tainted,t.updated_at
+  const {results}=await db.prepare(`SELECT t.id,t.subject,t.state,t.our_addr,t.counterparty,t.tags,t.tainted,t.updated_at,${identityProjection},
+      ${topicProjection} AS topic_list,${attributeProjection} AS attribute_list
     FROM threads t JOIN domains d ON d.tenant_id=t.tenant_id AND d.id=t.domain_id
     WHERE t.tenant_id=?1 AND (?2 IS NULL OR (t.our_addr=?2 AND d.status='active' AND t.channel='email'))
     AND (?3 IS NULL OR t.category=?3) AND (?4 IS NULL OR EXISTS (SELECT 1 FROM json_each(t.tags) WHERE value=?4))
     AND (?5 IS NULL OR t.state=?5) AND (?6 IS NULL OR instr(lower(t.subject||' '||t.counterparty),lower(?6))>0)
     AND (?7 IS NULL OR d.name=?7) AND (?8 IS NULL OR t.lease_owner=?8 OR t.last_actor='agent:'||?8 OR EXISTS(
       SELECT 1 FROM audit_log a WHERE a.tenant_id=?1 AND a.thread_id=t.id AND a.actor='agent:'||?8))
-    AND (?9 IS NULL OR t.updated_at>=?9) ORDER BY t.updated_at DESC,t.id DESC LIMIT 100`)
-    .bind(tenant,...keys.slice(0,-1).map(key=>params.get(key)),Number.isFinite(lower) ? lower : null)
-    .all<{id:string;subject:string;state:string;counterparty:string;tags:string;tainted:number;updated_at:number}>();
+    AND (?9 IS NULL OR t.updated_at>=?9)
+    AND (?10 IS NULL OR ?10 IN (SELECT value FROM json_each(topic_list)))
+    AND (?11 IS NULL OR ?11 IN (SELECT value FROM json_each(attribute_list)))
+    ORDER BY t.updated_at DESC,t.id DESC LIMIT 100`)
+    .bind(tenant,...keys.slice(0,7).map(key=>params.get(key)),Number.isFinite(lower) ? lower : null,
+      params.get('topic'),params.get('flag'))
+    .all<Signals & {id:string;subject:string;identity:string;updated_at:number}>();
   const filterLink=(key:string,value?:string)=>{
     const next=new URLSearchParams(params);
     if (value) next.set(key,value);
@@ -93,7 +103,7 @@ export async function mail(env:Env,member:Member,base:string,url:URL,csrf:string
     return list+query(next);
   };
   const current=(key:string,value:string|null)=>params.get(key)===value ? html`aria-current="true"` : '';
-  const write=owner && domains.results.length ? html`<a class="primary write-link" href="${base}/compose${query(params)}">Write</a>` : '';
+  const write=owner && domains.results.length ? html`<a class="primary write-link" href="${base}/compose${query(params)}">${glyph('write')} Write</a>` : '';
   const tagNames=tags.results.map(item=>item.tag);
   const addressNames=addresses.results.map(item=>item.our_addr);
   const withSelection=(items:string[],key:string)=>{
@@ -106,16 +116,20 @@ export async function mail(env:Env,member:Member,base:string,url:URL,csrf:string
   if (!read) return null;
   return html`<div class="mail-layout ${selection ? 'mail-detail' : ''}">
     <aside class="mailboxes" aria-label="Mailboxes"><details><summary>Mailboxes and categories</summary>
-      ${write}<ul><li><a href="${filterLink('mailbox')}" ${current('mailbox',null)}>All mail</a></li></ul>
+      ${write}<ul><li><a href="${filterLink('mailbox')}" ${current('mailbox',null)}>${glyph('inbox')} All mail</a></li></ul>
       ${domains.results.map(domain=>{
         const group=addresses.results.filter(address=>address.name===domain.name);
         return html`<h2>${domain.name}</h2>${group.length ? html`<ul>${group.map(item=>html`
-          <li><a href="${filterLink('mailbox',item.our_addr)}" ${current('mailbox',item.our_addr)}>${item.our_addr}
+          <li><a href="${filterLink('mailbox',item.our_addr)}" ${current('mailbox',item.our_addr)}>${glyph('mail')} ${item.our_addr}
           <span class="stamp neutral">${item.pending} triaged</span></a></li>`)}</ul>` :
           html`<p>${owner ? 'No addresses yet. Use Write to send the first message.' : 'No mail yet.'}</p>`}`;
       })}
       <h2>Categories</h2><ul>${categories.map(category=>html`<li><a href="${filterLink('category',category)}"
-        ${current('category',category)}>${displayWord(category)}</a></li>`)}</ul>
+        ${current('category',category)}>${glyph('layers')} ${displayWord(category)}</a></li>`)}</ul>
+      <h2>Topics</h2><ul>${Object.entries(topics).map(([key,label])=>html`<li><a href="${filterLink('topic',key)}"
+        ${current('topic',key)}>${glyph('tag')} ${label}</a></li>`)}</ul>
+      <h2>Message signals</h2><ul>${Object.entries(attributes).map(([key,label])=>html`<li><a href="${filterLink('flag',key)}"
+        ${current('flag',key)}>${glyph(signalIcon[key as keyof typeof attributes])} ${label}</a></li>`)}</ul>
       ${tagNames.length ? html`<h2>Tags</h2><ul>${tagNames.map(tag=>html`<li><a href="${filterLink('tag',tag)}"
         ${current('tag',tag)}>${tag}</a></li>`)}</ul>` : ''}</details></aside>
     <section class="mail-list" aria-label="Thread list">${selection ? html`<h2>Mail</h2>` : html`<h1>Mail</h1>`}
@@ -127,14 +141,20 @@ export async function mail(env:Env,member:Member,base:string,url:URL,csrf:string
         <label>Category <select name="category"><option value="">All categories</option>${options(categories,params.get('category'),true)}</select></label>
         <label>Tag <select name="tag"><option value="">All tags</option>${options(withSelection(tagNames,'tag'),params.get('tag'))}</select></label>
         <label>State <select name="state"><option value="">All states</option>${options(states,params.get('state'),true)}</select></label>
+        <label>Topic <select name="topic"><option value="">All topics</option>${signalOptions(topics,params.get('topic'))}</select></label>
+        <label>Message signal <select name="flag"><option value="">Any signal</option>${signalOptions(attributes,params.get('flag'))}</select></label>
         <label>Search terms <input name="q" maxlength="100" value="${params.get('q') ?? ''}"></label>
         ${['domain','agent','after'].map(key=>params.has(key) ? html`<input type="hidden" name="${key}" value="${params.get(key)}">` : '')}
         <div class="filter-actions"><button class="primary">Apply</button>${filtered ? html`<a href="${list}">Clear filters</a>` : ''}</div>
       </form></details>
       ${results.length ? html`<ul class="mail-rows">${results.map(item=>html`<li>
-        <code>${item.counterparty}</code><a href="${list}/${item.id}${query(params)}" ${threadId===item.id ? html`aria-current="page"` : ''}>${item.subject || 'No subject'}</a>
-        <time datetime="${date(item.updated_at)}">${relativeTime(item.updated_at)}</time><div>${badges(item)}</div></li>`)}</ul>` :
-        html`<p class="empty">${filtered ? 'No threads match these filters.' : 'No threads yet. Incoming mail will appear here.'}</p>`}
+        ${monogram(item.identity)}<div class="mail-row-body">
+          <div class="mail-row-meta"><span>${item.identity}</span><time datetime="${date(item.updated_at)}">${relativeTime(item.updated_at)}</time></div>
+          <a href="${list}/${item.id}${query(params)}" ${threadId===item.id ? html`aria-current="page"` : ''}>${item.subject || 'No subject'}</a>
+          <div class="thread-badges">${badges(item)}</div></div></li>`)}</ul>` :
+        filtered ? html`<p class="empty">No threads match these filters.</p>` : domains.results.length ?
+          html`<div class="empty mail-empty">${emptyArt('inbox')}<div><strong>No threads yet.</strong>
+            <p>Incoming mail will appear here.</p></div></div>` : ''}
       ${results.length===100 ? html`<p>Up to 100 threads shown.</p>` : ''}</section>
     <section class="mail-reading" aria-label="Reading pane">${read}</section></div>`;
 }
@@ -147,10 +167,19 @@ function relativeTime(seconds:number) {
   if (elapsed<604800) return Math.floor(elapsed/86400)+'d ago';
   return date(seconds).slice(0,10);
 }
-function badges(row:{state:string;tainted:number;tags:string}) {
-  return html`<span class="stamp neutral">${displayWord(row.state)}</span>
+type Signals={state:string;tainted:number;tags:string;topic_list:string;attribute_list:string};
+const signalIcon={attached:'clip',replied:'reply',pending:'review'} as const;
+const signalOptions=(values:Record<string,string>,selected:string|null)=>Object.entries(values)
+  .map(([key,label])=>html`<option value="${key}" ${selected===key ? html`selected` : ''}>${label}</option>`);
+function badges(row:Signals) {
+  const flags=(JSON.parse(row.attribute_list) as (keyof typeof attributes|null)[]).filter(flag=>flag!==null);
+  const labels=(JSON.parse(row.topic_list) as (keyof typeof topics|null)[]).filter(label=>label!==null);
+  return html`${row.state==='needs_approval' && flags.includes('pending') ? '' : html`<span class="stamp neutral">${displayWord(row.state)}</span>`}
     ${row.tainted ? html`<span class="stamp risk">Tainted</span>` : ''}
-    ${(JSON.parse(row.tags) as string[]).map(tag=>html` <span class="stamp neutral">${tag}</span>`)}`;
+    ${flags.map(flag=>html`<span class="stamp signal ${flag==='pending' ? 'attention' : 'neutral'}">${glyph(signalIcon[flag])} ${attributes[flag]}</span>`)}
+    ${labels.map(label=>html`<span class="stamp topic">${topics[label]}</span>`)}
+    ${(JSON.parse(row.tags) as string[]).filter(tag=>!tag.startsWith('topic:') && !tag.startsWith('hide-topic:'))
+      .map(tag=>html`<span class="stamp neutral">${tag}</span>`)}`;
 }
 function composer(env:Env,base:string,csrf:string,params:URLSearchParams,names:string[],form?:SendForm) {
   const address=mailbox(params.get('mailbox') ?? '')?.split('@');
@@ -160,31 +189,27 @@ function composer(env:Env,base:string,csrf:string,params:URLSearchParams,names:s
     <label>From domain <select name="from_domain" required>${options(names,form?.domain ?? address?.[1] ?? '')}</select></label>
     <label>To <input name="to" type="email" required maxlength="254" value="${form?.to ?? ''}"></label>
     <label>Subject <input name="subject" required maxlength="300" value="${form?.subject ?? ''}"></label>
-    ${sendFields(csrf,form)}<button class="primary">Send</button></form>` : inactiveDomains(env,base,true)}`;
+    ${sendFields(csrf,form)}<button class="primary">${glyph('send')} Send</button></form>` : inactiveDomains(env,base,true)}`;
 }
 
 type Entry = {
   id:string;at:number;kind:string;body_text:string|null;status:string;entities:string|null;body_truncated:number;
-  raw_key:string|null;raw_purged:number;domain_id:string;error:string|null;address:string;
+  raw_key:string|null;raw_purged:number;domain_id:string;error:string|null;address:string;subject:string;
 };
 function entryCard(tenant:string,base:string,row:Entry) {
   if (row.kind==='outbound') {
-    return html`<section class="draft" aria-label="Outbound message"><span class="tab">Outbound · ${row.status}</span>
+    return html`<section class="draft" aria-label="Outbound message"><span class="tab">${glyph('send')} Outbound · ${row.status}</span>
       <p>${row.address} · <time datetime="${date(row.at)}">${date(row.at)}</time></p><pre>${row.body_text}</pre>
       ${row.error ? html`<code>${row.error}</code>` : ''}
       ${['held','unknown'].includes(row.status) ? html`<p><a href="${base}/queue?open=${row.id}">Open Review</a></p>` : ''}</section>`;
   }
-  const entities=JSON.parse(row.entities ?? '{}') as {
-    attachments?:{name:string;content_type:string;size:number}[];counters?:{images_removed?:number};
-  };
+  const entities=JSON.parse(row.entities ?? '{}') as MailEntities;
   const link=base+'/messages/'+row.id;
-  const rawAllowed=!row.raw_purged && row.raw_key?.startsWith('raw/in/'+tenant+'/'+row.domain_id+'/');
-  return envelope(row.body_text || (row.status==='ok' ? 'No text body.' : 'Text preview unavailable ('+row.status+').'),html`
+  const rawAllowed=canReadRaw(tenant,row);
+  return envelope(row.subject==='[OTP]' ? otpPlaceholder : row.body_text || (row.status==='ok' ? 'No text body.' : 'Text preview unavailable ('+row.status+').'),html`
     <p>${row.address} · <time datetime="${date(row.at)}">${date(row.at)}</time></p>
     ${row.body_truncated ? html`<p>Body truncated (<code>body_truncated</code>).</p>` : ''}
-    ${entities.attachments?.length ? html`<ul>${entities.attachments.map(file=>html`<li>${file.name || 'Unnamed attachment'} ·
-      ${file.content_type} · ${file.size} bytes · not stored</li>`)}</ul>` : ''}
-    ${entities.counters?.images_removed ? html`<p>${entities.counters.images_removed} remote images removed</p>` : ''}
+    ${row.subject==='[OTP]' ? '' : attachmentCards(entities,link,rawAllowed)}
     <p><a href="${link}">Message details</a>${rawAllowed ? html` · <a href="${link}/raw">Download .eml</a>` : ''}</p>`);
 }
 
@@ -202,16 +227,17 @@ async function reader(env:Env,member:Member,base:string,csrf:string,params:URLSe
   const path=base+'/threads/'+id+query(params);
   const row=await env.DB.prepare(`SELECT t.subject,t.our_addr,t.counterparty,t.category,t.state,t.tags,t.tainted,t.version,
       t.channel,d.status AS domain_status,(t.state='claimed' AND t.lease_until>=unixepoch()) AS active_lease,
-      t.stage,t.next_action,t.followup_due_at,t.lead_url
+      t.stage,t.next_action,t.followup_due_at,t.lead_url,${identityProjection},
+      ${topicProjection} AS topic_list,${attributeProjection} AS attribute_list
       FROM threads t JOIN domains d ON d.tenant_id=t.tenant_id AND d.id=t.domain_id WHERE t.tenant_id=? AND t.id=?`)
-    .bind(tenant,id).first<{subject:string;our_addr:string;counterparty:string;category:string;state:string;tags:string;
-      tainted:number;version:number;channel:string;domain_status:string;active_lease:number;stage:string|null;
+    .bind(tenant,id).first<Signals & {subject:string;our_addr:string;counterparty:string;category:string;identity:string;
+      version:number;channel:string;domain_status:string;active_lease:number;stage:string|null;
       next_action:string|null;followup_due_at:number|null;lead_url:string|null}>();
   if (!row) return null;
   const [activity,audit]=await Promise.all([
     env.DB.prepare(`SELECT id,received_at AS at,'inbound' AS kind,body_text,parse_status AS status,entities,body_truncated,
-      raw_key,raw_purged,domain_id,NULL AS error,from_addr AS address FROM messages WHERE tenant_id=?1 AND thread_id=?2
-      UNION ALL SELECT id,created_at,'outbound',body_text,status,NULL,0,NULL,0,domain_id,error,to_addr
+      raw_key,raw_purged,domain_id,NULL AS error,from_addr AS address,subject FROM messages WHERE tenant_id=?1 AND thread_id=?2
+      UNION ALL SELECT id,created_at,'outbound',body_text,status,NULL,0,NULL,0,domain_id,error,to_addr,subject
       FROM outbound WHERE tenant_id=?1 AND thread_id=?2 ORDER BY at DESC,kind DESC,id DESC LIMIT 100`)
       .bind(tenant,id).all<Entry>(),
     auditTimeline(env.DB,tenant,base,id),
@@ -221,31 +247,37 @@ async function reader(env:Env,member:Member,base:string,csrf:string,params:URLSe
   const inflight=entries.find(item=>item.kind==='outbound' && ['held','queued','sending','unknown'].includes(item.status));
   const revision=html`<input type="hidden" name="version" value="${row.version}">`;
   const lead=row.lead_url && leadAdminUrl(row.lead_url);
-  return html`<h1>${row.subject || 'No subject'}</h1><p><code>${row.our_addr}</code> → <code>${row.counterparty}</code></p>
-    <p><span class="stamp neutral">${displayWord(row.category)}</span> ${badges(row)}</p>
+  return html`<div class="reading-title">${monogram(row.identity)}<div><h1>${row.subject || 'No subject'}</h1>
+      <p><code>${row.our_addr}</code> → <code>${row.counterparty}</code></p></div></div>
+    <p class="thread-badges"><span class="stamp neutral">${displayWord(row.category)}</span> ${badges(row)}</p>
     <section class="stack mail-messages" aria-label="Conversation">
     ${entries.map((item,index)=>index===entries.length-1 ? entryCard(tenant,base,item) :
       html`<details><summary>${item.kind==='outbound' ? 'Outbound · '+item.status : 'External email'} · ${item.address} · ${date(item.at)}</summary>
         ${entryCard(tenant,base,item)}</details>`)}
     ${hidden.length ? html`<details><summary>Activity</summary><ul>${hidden.map(item=>html`<li>${date(item.at)} · Outbound · ${item.status}</li>`)}</ul></details>` : ''}
     </section>
-    ${member.role==='owner' && row.channel==='email' && row.domain_status==='active' ? html`<section><h2>Reply</h2>
+    ${member.role==='owner' && row.channel==='email' && row.domain_status==='active' ? html`<section><h2>${glyph('reply')} Reply</h2>
       ${feedback(env,base,form?.error)}
       ${row.active_lease ? html`<p>An agent has an active lease. Open Details to force release it.</p>` : ''}
       ${inflight ? html`<p>Outbound in progress. ${['held','unknown'].includes(inflight.status) ? html`<a href="${base}/queue?open=${inflight.id}">Open Review</a>` : ''}</p>` : ''}
       <form class="decision" method="post" action="${path}">${revision}<input type="hidden" name="action" value="reply">
-        ${sendFields(csrf,form,!!row.tainted)}<button class="primary" ${row.active_lease || inflight ? html`disabled` : ''}>Send</button></form></section>` : ''}
+        ${sendFields(csrf,form,!!row.tainted)}<button class="primary" ${row.active_lease || inflight ? html`disabled` : ''}>${glyph('send')} Send</button></form></section>` : ''}
     <details><summary>Details</summary>
       <section><h2>Classification and tags</h2><form class="decision" method="post" action="${path}">${csrfField(csrf)}${revision}
         <label>Category <select name="category">${options(categories,row.category,true)}</select></label>
         <label>Add tags <input name="tags_add" maxlength="500"></label><label>Remove tags <input name="tags_remove" maxlength="500"></label>
-        <p>Separate tags with commas.</p><button name="action" value="label">Save labels</button></form></section>
+        <p>Separate tags with commas.</p><button name="action" value="label">Save labels</button></form>
+      <form class="decision" method="post" action="${path}">${csrfField(csrf)}${revision}
+        <label>Topic <select name="topic">${signalOptions(topics,null)}</select></label>
+        <label>Rule override <select name="topic_mode"><option value="add">Always show</option>
+          <option value="hide">Always hide</option><option value="auto">Use automatic rule</option></select></label>
+        <button name="action" value="topic">Save topic rule</button></form></section>
       <section><h2>Follow-up · Read only</h2>${row.stage || row.next_action || row.followup_due_at || lead ? html`
         <dl><dt>Stage</dt><dd>${row.stage ?? '—'}</dd><dt>Next action</dt><dd>${row.next_action ?? '—'}</dd>
         <dt>Follow-up due (UTC)</dt><dd>${row.followup_due_at ? date(row.followup_due_at) : '—'}</dd>
         <dt>Lead</dt><dd>${lead ? html`<a href="${lead}">Open lead</a>` : '—'}</dd></dl>` : html`<p>No follow-up recorded.</p>`}</section>
       <section>${audit}</section>
-      ${!['resolved','ignored'].includes(row.state) ? html`<section><h2>Manage thread</h2>
+      ${!['resolved','ignored'].includes(row.state) ? html`<section><h2>${glyph('manage')} Manage thread</h2>
         <form class="decision" method="post" action="${path}">${csrfField(csrf)}${revision}
           <label>Reason <input name="reason" required maxlength="500"></label>
           ${row.state==='claimed' ? html`<button name="action" value="force_release">Force release</button>` : ''}

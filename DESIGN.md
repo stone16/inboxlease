@@ -74,3 +74,11 @@ Maintain the native TypeScript SSR and CSS in [src/console](src/console). Keep c
 | Review | Keep the selected review before the queue list and preserve both anchors. Show inbound content and the draft before the decision. Use independent approval and rejection forms. Edit submits approval of the edited draft. Keep confirmed sent, retry after verifying no send occurred, and void as independent outcomes. |
 | Agent access and domains | Show one-time credentials first, then limits and token issuance, MCP configuration, issued tokens and webhooks. Keep exact scopes visible, including unresolved domain IDs. Report actual domain status and DNS requirements. |
 | Errors | Keep recovery links close to the problem. On a stale action, return to the object's current state before asking the operator to decide again. |
+
+## Mail scanning and attachments
+
+Show the latest inbound sender identity in the list, with a local monogram keyed to the sender address. On threads without inbound mail, use the correspondent. Keep status and topic chips secondary to the subject and message text.
+
+Primary and Updates are saved categories. Topic labels come from existing tags and conservative subject phrases, and can be shown, hidden, or returned to automatic detection under Details. Pending approval means a held outbound item. Replied means a sent outbound item following an inbound message. Has attachment means the non-OTP message has attachment metadata. The console does not track per-person reads.
+
+Draw an inbox for active mailboxes without messages and domain setup for workspaces without active domains. Use the original email for retained attachments. The preview control displays only eligible PNGs from the authenticated tenant's retained original email. Unsupported or unavailable files keep their type and size in a metadata card.

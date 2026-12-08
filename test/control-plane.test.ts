@@ -9,6 +9,7 @@ import { addMember } from '../scripts/member';
 import { id,sha256 } from '../src/shared/safety';
 import type { Env } from '../src/shared/tenancy';
 import categoryBackfill from '../migrations/0005_category_backfill.sql?raw';
+import relatedPreview from './fixtures/related-preview.eml?raw';
 
 const bindings=env as unknown as Env & {MIGRATIONS:Parameters<typeof applyD1Migrations>[1]};
 const db=bindings.DB;
@@ -834,4 +835,103 @@ it('rolls back new threads and replies when Free daily and monthly quotas are ex
     expect(await db.prepare("SELECT count(*) AS n FROM outbound WHERE tenant_id='ten_a'").first('n')).toBe(count);
     await db.prepare("DELETE FROM outbound WHERE tenant_id='ten_a'").run();
   }
+});
+
+it('offers one authenticated PNG from real related mail and rejects spoofed and unavailable previews',async()=>{
+  const browser=new Browser();
+  await browser.login();
+  const raw=new Response(relatedPreview);
+  await inbound({raw:raw.body!,rawSize:new TextEncoder().encode(relatedPreview).length,from:'accounts@vendor.example',
+    to:'sales@shop-a.example',headers:new Headers({subject:'Invoice and support ticket'}),setReject:vi.fn()},base,{waitUntil(){}});
+  const row=await db.prepare("SELECT id,thread_id,entities,raw_key FROM messages WHERE tenant_id='ten_a' AND subject='Invoice and support ticket'")
+    .first<{id:string;thread_id:string;entities:string;raw_key:string}>();
+  expect(row).toBeTruthy();
+  const entities=JSON.parse(row!.entities);
+  expect(entities.attachments).toHaveLength(3);
+  expect(entities.attachments[0]).toMatchObject({name:'billing-chart.png',inline:true,preview:true});
+  expect(entities.attachments.slice(1).every((item:{preview?:boolean})=>!item.preview)).toBe(true);
+  expect(entities.counters.remote_images_removed).toBe(1);
+
+  const thread='/t/shop-a/console/threads/'+row!.thread_id;
+  const reader=await browser.hit(thread);
+  expect(reader.headers.get('Content-Security-Policy')).toContain("img-src 'self'");
+  const content=await reader.text();
+  expect(content).toContain('Verification / OTP'); // Topic controls stay visible independently of matched topics.
+  expect(content).toContain('1 remote image blocked');
+  expect(content).not.toContain('https://tracking.vendor.example');
+  expect(content.match(/<img src=/g)).toHaveLength(1);
+  const endpoint='/t/shop-a/console/messages/'+row!.id;
+  const success=await browser.hit(endpoint+'/preview/0');
+  expect(success.status).toBe(200);
+  expect(success.headers.get('Content-Type')).toBe('image/png');
+  expect(success.headers.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
+  expect(success.headers.get('Cache-Control')).toBe('no-store, private');
+  const png=await success.arrayBuffer();
+  expect(new DataView(png).getUint32(16)).toBe(300);
+  expect(new DataView(png).getUint32(20)).toBe(168);
+  for (const index of [1,2,3,99]) expect((await browser.hit(endpoint+'/preview/'+index)).status).toBe(404);
+  expect((await browser.hit(endpoint+'/raw')).headers.get('Content-Disposition')).toMatch(/^attachment;/);
+  expect((await hit(endpoint+'/preview/0')).status).toBe(303);
+
+  const get=vi.fn(async()=>null);
+  const unauthorized=new Browser({...base,MAIL:{get} as unknown as R2Bucket});
+  for (const [key,value] of browser.jar) unauthorized.jar.set(key,value);
+  await db.prepare("INSERT INTO memberships(tenant_id,user_id,role,created_at) VALUES ('ten_b','usr_a','approver',0)").run();
+  for (const path of [endpoint.replace('/shop-a/','/shop-b/')+'/preview/0',
+    '/t/shop-a/console/messages/msg_b/preview/0']) expect((await unauthorized.hit(path)).status).toBe(404);
+  await db.prepare("UPDATE messages SET raw_purged=1 WHERE tenant_id='ten_a' AND id=?").bind(row!.id).run();
+  expect((await unauthorized.hit(endpoint+'/preview/0')).status).toBe(404);
+  await db.prepare("UPDATE messages SET raw_purged=0,raw_key='ephemeral/ten_a/protected.eml' WHERE tenant_id='ten_a' AND id=?")
+    .bind(row!.id).run();
+  expect((await unauthorized.hit(endpoint+'/preview/0')).status).toBe(404);
+  expect((await unauthorized.hit(endpoint+'/raw')).status).toBe(404);
+  await db.prepare("UPDATE messages SET raw_key=?,size_bytes=2000000 WHERE tenant_id='ten_a' AND id=?")
+    .bind(row!.raw_key,row!.id).run();
+  expect((await unauthorized.hit(endpoint+'/preview/0')).status).toBe(404);
+  expect(get).not.toHaveBeenCalled();
+
+  const cancelled=vi.fn(async()=>{});
+  const oversized=vi.fn(async()=>({size:2_000_000,body:{cancel:cancelled}}));
+  const bounded=new Browser({...base,MAIL:{get:oversized} as unknown as R2Bucket});
+  for (const [key,value] of browser.jar) bounded.jar.set(key,value);
+  await db.prepare("UPDATE messages SET size_bytes=? WHERE tenant_id='ten_a' AND id=?")
+    .bind(new TextEncoder().encode(relatedPreview).length,row!.id).run();
+  expect((await bounded.hit(endpoint+'/preview/0')).status).toBe(404);
+  expect(oversized).toHaveBeenCalledWith(row!.raw_key,{range:{offset:0,length:1024*1024}});
+  expect(cancelled).toHaveBeenCalledOnce();
+
+  await db.prepare("UPDATE messages SET subject='[OTP]',body_text='Private synthetic OTP sentinel' WHERE tenant_id='ten_a' AND id=?")
+    .bind(row!.id).run();
+  expect(await (await browser.hit(thread)).text()).not.toContain('Private synthetic OTP sentinel');
+  expect(await (await browser.hit(endpoint)).text()).toContain('[OTP available through get_otp]');
+  expect((await unauthorized.hit(endpoint+'/preview/0')).status).toBe(404);
+  expect((await unauthorized.hit(endpoint+'/raw')).status).toBe(404);
+  expect(get).not.toHaveBeenCalled();
+});
+
+it('combines topic and signal filters on stored rows and keeps manual corrections separate from category',async()=>{
+  const browser=new Browser();
+  await browser.login();
+  const list='/t/shop-a/console/threads';
+  const detail=list+'/thr_a';
+  await db.prepare("UPDATE threads SET subject='Invoice and support ticket',category='updates',tags='[\"sales\"]' WHERE tenant_id='ten_a' AND id='thr_a'").run();
+  await db.prepare("UPDATE messages SET entities='{\"attachments\":[{\"name\":\"report.pdf\",\"content_type\":\"application/pdf\",\"size\":42}]}' WHERE tenant_id='ten_a' AND id='msg_a'").run();
+  const listing=async(query:string)=> (await browser.hit(list+query)).text();
+  for (const topic of ['billing','support','sales']) {
+    expect(await listing('?category=updates&flag=attached&topic='+topic)).toContain('Invoice and support ticket</a>');
+  }
+  expect(await listing('?category=primary&flag=attached&topic=billing')).toContain('No threads match');
+  expect(await listing('?flag=replied')).toContain('No threads match');
+  expect(await (await browser.hit(detail)).text()).toMatch(/class="stamp topic">Billing \/ Invoice/);
+  expect((await browser.hit(detail,{action:'topic',topic:'billing',topic_mode:'hide',version:'0'})).status).toBe(303);
+  expect(await listing('?topic=billing')).toContain('No threads match');
+  expect((await browser.hit(detail,{action:'topic',topic:'newsletter',topic_mode:'add',version:'1'})).status).toBe(303);
+  expect(await listing('?topic=newsletter&category=updates')).toContain('Invoice and support ticket</a>');
+  expect((await browser.hit(detail,{action:'topic',topic:'billing',topic_mode:'auto',version:'2'})).status).toBe(303);
+  expect(await listing('?topic=billing')).toContain('Invoice and support ticket</a>');
+  await db.prepare("UPDATE threads SET subject='Reinvoiced and account-supporting notes' WHERE tenant_id='ten_a' AND id='thr_a'").run();
+  expect(await listing('?topic=billing')).toContain('No threads match');
+  expect(await listing('?topic=support')).toContain('No threads match');
+  expect(await listing('?topic=newsletter')).toContain('Reinvoiced and account-supporting notes</a>');
+  expect(await db.prepare("SELECT category FROM threads WHERE tenant_id='ten_a' AND id='thr_a'").first('category')).toBe('updates');
 });

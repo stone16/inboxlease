@@ -29,7 +29,8 @@ export default {
       if (docs) return docs;
     }
     if (!env.WEBHOOK_MASTER_KEY) return harden(new Response(null,{status:503}));
-    try { return harden(await control(request,env,ctx,tenantId=>ctx.waitUntil(deliverDue(env,tenantId)))); }
+    const mailImages=/^(?:\/t\/[a-z0-9-]+)?\/console\/(?:threads|messages)\/[a-zA-Z0-9_-]+$/.test(url.pathname);
+    try { return harden(await control(request,env,ctx,tenantId=>ctx.waitUntil(deliverDue(env,tenantId))),mailImages); }
     catch { return harden(new Response('Request failed',{status:500})); }
   },
   email: inbound,

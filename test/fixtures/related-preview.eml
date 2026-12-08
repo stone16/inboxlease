@@ -1,0 +1,45 @@
+From: Morgan Accounts <accounts@vendor.example>
+To: sales@shop-a.example
+Subject: Invoice and support ticket
+Message-ID: <inline-preview@vendor.example>
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="fixture-related"
+
+--fixture-related
+Content-Type: text/html; charset=UTF-8
+
+<p>The billing summary and support ticket are attached.</p>
+<p><img src="cid:fixture-plot@vendor.example" alt="Synthetic billing chart"></p>
+<p><img src="https://tracking.vendor.example/pixel.png" alt=""></p>
+--fixture-related
+Content-Type: image/png; name="billing-chart.png"
+Content-Disposition: inline; filename="billing-chart.png"
+Content-ID: <fixture-plot@vendor.example>
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAASwAAACoCAIAAADVSURYAAACgUlEQVR42u3cwQ1EQBiGYTW4aUUN
+mlCEDrYBNWhI4ihOe9wKJA4K4CATzLBP8lYg8+Rz+rPx95UUscwnkCCUIJQEoQShJAglCCVBKEEo
+CUIJQkmJIcyrUlJAEEoQShBCKEEoQQihBKEEIYQShBKEEEoQShBCKEEoQQihBKEEIYQShBKEEEoQ
+ShBCKEEoQQihBKEEIYQShBKEEEoQShDuNi+zpIAglCCUIIRQglCCEEIJQglCCCUIJQghlCCUIIRQ
+glCCEEIJQglCCCUIJQghlCCUIIRQglD/XfGpzw1CCUIIBSGEEoQQCkIIJQghFIQQShBCKAghlCCM
+jLCfBumhWUJZQksIoSCEUBBCCKEghFAQQuihCEIIBSGEEoQQCkIIJQghFIQQalvTtecGIYQQQggh
+hBBCCCGEEEIIIYQQQgghhBBCCCGEEEIIIYQQQgghhJhBCCGEEEIIYWjO5snJQ0toCS2h31EIIYQQ
+QgghhBDCaAgTf+UQQgghhBBCCCGEEEIIIYQQQgghhBBCCCGEEEIIIYQQQgghhBBCCCGEEEIIIYQQ
+QgghhBBCCCGEEEII4XNeOYQQQgghhBBCCCGEEEIIIYQQQghhkgidzZOTh5bQElpCv6MQQgghhBBC
+CCGEEEIIIYQQQgghhBBCCCGEEEIIIYQQQgghhBBCCCGEEEIIIYQQQgghhBBCCCGEEEIIIYQQQggh
+hBBCCCGEEEIIIYQQQgghhBBCCCGEEEIIIYQQOnkoOXkovSkIJQglCCGUIJQghFCCUIIQQglCCUII
+JQglCCGUIJQghFCCUIIQQglCCcLDCCVdF4QShBKEkiCUIJQEoQShJAglCCVBKEEo6cZW+q42Pufp
+miYAAAAASUVORK5CYII=
+--fixture-related
+Content-Type: image/png; name="spoofed.png"
+Content-Disposition: attachment; filename="spoofed.png"
+Content-Transfer-Encoding: base64
+
+PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjxzY3JpcHQ+dGhyb3cgMTwv
+c2NyaXB0Pjwvc3ZnPg==
+--fixture-related
+Content-Type: image/svg+xml; name="chart.svg"
+Content-Disposition: attachment; filename="chart.svg"
+
+<svg xmlns="http://www.w3.org/2000/svg"><rect width="100" height="100"/></svg>
+--fixture-related--
