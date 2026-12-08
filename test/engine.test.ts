@@ -5,6 +5,7 @@ import worker from '../src/index';
 import { claim, decideOutbound, submitReply as submitReplyForHost } from '../src/core/state';
 import { inbound } from '../src/engine/inbound/handler';
 import { getOtp } from '../src/engine/inbound/otp';
+import { labelThread } from '../src/core/state';
 import { dispatchOne } from '../src/engine/outbound/dispatch';
 import { deliverDue } from '../src/engine/events/deliver';
 import { cron } from '../src/engine/cron';
@@ -115,6 +116,8 @@ it('keeps 25 MiB streaming and parses exactly 2 MiB',async()=>{
 
 it('isolates OTP before archive, makes it single-consumer and physically purges it',async()=>{
   await receive('Subject: Verification code\nFrom: buyer@customer.example\nTo: sales@shop-a.example\n\nYour verification code is 481437');
+  expect(await db.prepare("SELECT category,state,subject FROM threads WHERE tenant_id='ten_a'").first())
+    .toEqual({category:'updates',state:'ignored',subject:'[OTP]'});
   const row=(await db.prepare("SELECT raw_key,id,body_text FROM messages WHERE tenant_id='ten_a'").first<{raw_key:string;id:string;body_text:string}>())!;
   expect(row.raw_key).toMatch(new RegExp('^ephemeral/ten_a/'+domA+'/'));
   expect(row.body_text).not.toContain('481437');
@@ -349,6 +352,8 @@ it.each([
   await receive(wire,'sales@shop-a.example',headers);
   const saved=(await db.prepare("SELECT entities,thread_id FROM messages WHERE tenant_id='ten_a'").first<{entities:string;thread_id:string}>())!;
   expect(JSON.parse(saved.entities).flags).toContain(flag);
+  expect(await db.prepare("SELECT category FROM threads WHERE tenant_id='ten_a' AND id=?").bind(saved.thread_id).first('category'))
+    .toBe(flag==='automated_sender' ? 'updates' : 'primary');
   if (flag==='automated_sender') {
     // An operator can reopen an ignored thread for a reply.
     await db.prepare("UPDATE threads SET state='triaged' WHERE tenant_id='ten_a' AND id=?").bind(saved.thread_id).run();
@@ -357,6 +362,18 @@ it.each([
   const draft=await submitReply(db,p,{thread_id:saved.thread_id,fence:lease.fence,based_on_version:lease.version,
     idempotency_key:'policy',body_text:'Thanks'});
   expect(draft.reasons).toContain(flag==='automated_sender'?'AUTOMATED_SENDER':'TAINTED');
+});
+
+it('preserves manual classification through automated inbound without notifying on label',async()=>{
+  const headers=new Headers({'Auto-Submitted':'auto-replied'});
+  await receive(contact,'sales@shop-a.example',headers);
+  const row=await db.prepare("SELECT id,version FROM threads WHERE tenant_id='ten_a'").first<{id:string;version:number}>();
+  const count=await db.prepare("SELECT count(*) AS n FROM deliveries WHERE tenant_id='ten_a'").first('n');
+  await labelThread(db,{tenantId:'ten_a',userId:'synthetic-owner'},{...row!,category:'primary'});
+  expect(await db.prepare("SELECT count(*) AS n FROM deliveries WHERE tenant_id='ten_a'").first('n')).toBe(count);
+  await receive(contact.replace('Visible request','Second automated message'),'sales@shop-a.example',headers);
+  expect((await db.prepare("SELECT category,state FROM threads WHERE tenant_id='ten_a'").all()).results)
+    .toEqual([{category:'primary',state:'ignored'}]);
 });
 
 it('rejects the configured login sender before reading an archived message',async()=>{

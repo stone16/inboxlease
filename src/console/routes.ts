@@ -1,13 +1,14 @@
 import { accessEmail,authMode,members,sessionIdentity } from '../auth/identity';
 import { consumeLink,inspectLink,logout,requestLink } from '../auth/magic';
 import { checkedForm,cookie,csrfCookie,loginCookie,randomToken,setCookie,tokenPattern } from '../auth/security';
-import { decideOutbound,manageThread } from '../core/state';
+import { decideOutbound,humanCompose,humanReply,labelThread,manageThread } from '../core/state';
 import { dispatchOne } from '../engine/outbound/dispatch';
 import { ToolError,type Env } from '../shared/tenancy';
-import { agents,agentAction } from './agents';
+import { agents,agentAction,webhooks } from './agents';
 import { csrfField,displayWord,html,page,problem,redirect } from './html';
-import { queue } from './queue';
-import { message,threads } from './threads';
+import { queue,workspaceUsage } from './queue';
+import { message } from './threads';
+import { billingPath,inactiveDomains,mail,mailFilters,query,type SendForm } from './mail';
 
 const missing=(csrf='')=>problem(404,'Not found','This page does not exist or you cannot open it.','/','Go to start',csrf,undefined,true,undefined,!!csrf);
 const unavailable=()=>problem(503,'Unavailable','Service unavailable.');
@@ -75,18 +76,54 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
   if (!choices.length) return magic ? show(missing(csrf)) : missing();
   if ((!route || !slug) && choices.length>1) {
     if (form || route?.[2]) return missing();
-    return show(page('Choose a workspace',html`<ul class="workspaces">${choices.map(choice=>html`<li><a href="/t/${choice.slug}/console/queue">${choice.slug}</a><small>${choice.role}</small></li>`)}</ul>${choices.length===100?html`<p>Up to 100 workspaces shown.</p>`:''}`,csrf,undefined,magic,200,{session:true}));
+    return show(page('Choose a workspace',html`<ul class="workspaces">${choices.map(choice=>html`<li><a href="/t/${choice.slug}/console/threads">${choice.slug}</a><small>${choice.role}</small></li>`)}</ul>${choices.length===100?html`<p>Up to 100 workspaces shown.</p>`:''}`,csrf,undefined,magic,200,{session:true}));
   }
   const member=slug ? choices.find(choice=>choice.slug===slug) : choices[0];
   if (!member) return missing();
   const base='/t/'+member.slug+'/console';
-  const area=route?.[2] || 'queue';
+  const area=route?.[2] || 'threads';
   const fail=(status:number,title:string,copy:string,back:string,link:string,code?:string)=>
     show(problem(status,title,copy,back,link,csrf,member,magic,code));
   const ownerOnly=()=>fail(403,'Forbidden','Only workspace owners can open this page.',base+'/queue','Back to queue');
-  const render=(title:string,body:Parameters<typeof page>[1],options?:{back:string;heading:string})=>
-    show(page(title,body,csrf,member,magic,200,{area:area.startsWith('messages/')?'threads':area.split('/')[0],...options}));
-  if (!route) return form ? missing() : redirect(base+'/queue');
+  if ((!route || !route[2]) && !form) return redirect(base+'/threads');
+  const review=await env.DB.prepare("SELECT count(*) AS total FROM outbound WHERE tenant_id=? AND status IN ('held','unknown')")
+    .bind(member.tenant_id).first<number>('total');
+  const render=(title:string,body:Parameters<typeof page>[1],status=200,back?:string)=>
+    show(page(title,body,csrf,member,magic,status,{area:area.startsWith('messages/') || area==='compose'?'threads':area.split('/')[0],
+      back,mail:area==='compose' || /^threads(?:\/|$)/.test(area),review:review ?? 0,billing:billingPath(env)}));
+  const params=mailFilters(url);
+  const suffix=query(params);
+  const human={tenantId:member.tenant_id,userId:member.user_id};
+  const renderMail=async (selection?:{thread:string}|{compose:true},input?:SendForm,status=200)=>{
+    const body=await mail(env,member,base,url,csrf,selection,input);
+    return body ? render(selection ? 'thread' in selection ? 'Thread' : 'Write' : 'Mail',body,status,
+      selection ? base+'/threads'+suffix : undefined) : missing();
+  };
+  const send=async (threadId?:string)=>{
+    if (member.role!=='owner') return ownerOnly();
+    const selection=threadId ? {thread:threadId} : {compose:true} as const;
+    if (!form) return renderMail(selection);
+    const input:SendForm={key:form.get('idempotency_key') ?? '',body:form.get('body') ?? '',
+      fromLocal:form.get('from_local') ?? '',domain:form.get('from_domain') ?? '',
+      to:form.get('to') ?? '',subject:form.get('subject') ?? ''};
+    const payload={idempotency_key:input.key,body_text:input.body,acknowledged:form.get('acknowledged')==='yes'};
+    try {
+      if (!tokenPattern.test(input.key)) throw new ToolError('INVALID_SEND');
+      const version=Number(form.get('version'));
+      if (threadId && (!form.get('version') || !Number.isSafeInteger(version) || version<0)) throw new ToolError('STALE_CONTEXT');
+      const result=threadId ?
+        await humanReply(env.DB,human,{...payload,thread_id:threadId,version},env.LOGIN_FROM) :
+        await humanCompose(env.DB,human,{...payload,from_local:input.fromLocal!,from_domain:input.domain!,
+          to:input.to!,subject:input.subject!},env.LOGIN_FROM);
+      ctx.waitUntil(dispatchOne(env,member.tenant_id,result.outbound_id));
+      return redirect(base+'/threads/'+result.thread_id+suffix);
+    } catch (error) {
+      if (!(error instanceof ToolError)) throw error;
+      if (error.code==='NOT_FOUND') return missing();
+      const conflict=['STALE_CONTEXT','LEASE_CONFLICT','OUTBOUND_IN_FLIGHT','IDEMPOTENCY_MISMATCH'].includes(error.code);
+      return renderMail(selection,{...input,error},conflict ? 409 : 422);
+    }
+  };
 
   try {
     if (area==='queue' && form) {
@@ -105,33 +142,41 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
       notify(member.tenant_id);
       return redirect(base+'/queue');
     }
-    if (area==='agents') {
+    if (area==='agents' || area==='webhooks') {
       if (member.role!=='owner') return ownerOnly();
+      const hooks=area==='webhooks';
       if (form) {
-        const token=await agentAction(env,member,form);
-        return token ? render('Agent access',await agents(env,member,csrf,token)) : redirect(base+'/agents');
+        if (hooks && !['register','disable'].includes(form.get('action') ?? '')) throw new ToolError('INVALID_WEBHOOK');
+        const secret=await agentAction(env,member,form);
+        if (!secret) return redirect(base+'/'+area);
+        return hooks ? render('Webhooks',await webhooks(env,member,csrf,secret)) :
+          render('API keys',await agents(env,member,csrf,secret));
       }
-      return render('Agent access',await agents(env,member,csrf));
+      return hooks ? render('Webhooks',await webhooks(env,member,csrf)) : render('API keys',await agents(env,member,csrf));
     }
+    if (area==='compose') return await send();
     const thread=/^threads(?:\/([a-zA-Z0-9_-]+))?$/.exec(area);
     if (thread && form && thread[1]) {
-      const action=form.get("action");
-      const version=Number(form.get("version"));
-      if ((action!=="force_release" && action!=="close") || !form.get("version") || !Number.isSafeInteger(version) || version<0) {
-        throw new ToolError("INVALID_DECISION");
+      const action=form.get('action');
+      if (action==='reply') return await send(thread[1]);
+      const version=Number(form.get('version'));
+      if (!form.get('version') || !Number.isSafeInteger(version) || version<0) throw new ToolError('INVALID_DECISION');
+      if (action==='label') {
+        const category=form.get('category');
+        if (category!==null && category!=='primary' && category!=='updates') throw new ToolError('INVALID_DECISION');
+        const tags=(key:string)=>form.get(key)?.slice(0,500).split(',').map(tag=>tag.trim().slice(0,48)).filter(Boolean);
+        await labelThread(env.DB,human,{id:thread[1],version,category:category ?? undefined,tags_add:tags('tags_add'),tags_remove:tags('tags_remove')});
+      } else {
+        if (action!=='force_release' && action!=='close') throw new ToolError('INVALID_DECISION');
+        await manageThread(env.DB,human,{id:thread[1],action,version,reason:form.get('reason')?.slice(0,500) ?? ''});
+        notify(member.tenant_id);
       }
-      await manageThread(env.DB,{tenantId:member.tenant_id,userId:member.user_id},
-        {id:thread[1],action,version,reason:form.get("reason")?.slice(0,500) ?? ""});
-      notify(member.tenant_id);
-      return redirect(base+"/threads/"+thread[1]);
+      return redirect(base+'/threads/'+thread[1]+suffix);
     }
     if (form) return missing();
-    if (area==='queue') return render('Approval queue',await queue(env,member,url,csrf));
-    if (thread) {
-      const result=await threads(env.DB,member.tenant_id,base,url,csrf,thread[1]);
-      if (!result) return missing();
-      return thread[1] ? render('Thread',result.body,{back:base+'/threads',heading:result.heading}) : render('Threads',result.body);
-    }
+    if (area==='queue') return render('Review',await queue(env,member,url,csrf));
+    if (area==='usage') return render('Usage',await workspaceUsage(env.DB,member.tenant_id,base));
+    if (thread) return await renderMail(thread[1] ? {thread:thread[1]} : undefined);
     const msg=/^messages\/([a-zA-Z0-9_-]+)(\/raw)?$/.exec(area);
     if (msg) {
       const result=await message(env,member.tenant_id,base,msg[1],!!msg[2]);
@@ -144,17 +189,17 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
           .bind(member.tenant_id).all<{name:string;status:string;auto_send:number}>(),
         env.DB.prepare(`SELECT 1 FROM domains WHERE tenant_id=? AND status='active' LIMIT 1`).bind(member.tenant_id).first(),
       ]);
-      return render('Domains',html`${domains.results.length ? html`<table role="table"><thead><tr role="row"><th role="columnheader">Domain</th><th role="columnheader">Status</th><th role="columnheader">Auto-send</th></tr></thead>
-        <tbody>${domains.results.map(row=>html`<tr role="row"><td role="cell" data-label="Domain">${row.name}</td><td role="cell" data-label="Status"><span class="stamp neutral">${displayWord(row.status)}</span></td><td role="cell" data-label="Auto-send">${row.auto_send?'On':'Off'}</td></tr>`)}</tbody></table>` : ''}
-        ${active ? '' : html`<p>This workspace has no active mail domains. A service administrator can configure one.</p>`}
+      return render('Domains',html`${domains.results.length ? html`<table role="table"><thead><tr role="row"><th role="columnheader">Domain</th><th role="columnheader">Status</th><th role="columnheader">Owner sending</th><th role="columnheader">Auto-send</th></tr></thead>
+        <tbody>${domains.results.map(row=>html`<tr role="row"><td role="cell" data-label="Domain">${row.name}</td><td role="cell" data-label="Status"><span class="stamp neutral">${displayWord(row.status)}</span></td><td role="cell" data-label="Owner sending">${row.status==='active'?'Available':'Unavailable'}</td><td role="cell" data-label="Auto-send">${row.auto_send?'On':'Off'}</td></tr>`)}</tbody></table>` : ''}
+        ${active ? '' : inactiveDomains(env,base,true)}
         <p>Configure one SPF record, DKIM and DMARC. Use SPF <code>-all</code> for receive-only domains.</p>`);
     }
   } catch (error) {
     if (!(error instanceof ToolError)) return fail(500,'Request failed','Reload the workspace queue and try again.',base+'/queue','Back to queue');
     if (error.code==='NOT_FOUND') return missing();
     const thread=area.startsWith('threads/');
-    const back=base+'/'+(thread || area==='agents' ? area : 'queue');
-    const destination=thread?'thread':area==='agents'?'agent access':'queue';
+    const back=base+'/'+(thread || ['agents','webhooks'].includes(area) ? area : 'queue');
+    const destination=thread?'thread':area==='agents'?'API keys':area==='webhooks'?'Webhooks':'queue';
     const link='Back to '+destination;
     if (error.code==='STALE_CONTEXT') {
       return fail(409,'Action unavailable',`This action could not be applied. Reload the ${destination} to review its current state.`,back,link);

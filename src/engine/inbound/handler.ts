@@ -1,12 +1,13 @@
 import PostalMime from 'postal-mime';
 import { recordInbound } from '../../core/state';
+import { subjectKey } from '../../core/policy';
 import { checkInbound } from '../../core/quota';
-import { HEADER_BYTES, MAIL_MAX_BYTES, PARSE_MAX_BYTES, detectOtp, hex, id, mailbox, sha256, truncate } from '../../shared/safety';
+import { HEADER_BYTES, MAIL_MAX_BYTES, PARSE_MAX_BYTES, cleanSubject, detectOtp, hex, id, mailbox, sha256, truncate } from '../../shared/safety';
 import type { Env } from '../../shared/tenancy';
-import { cleanBody, cleanSubject } from './clean';
+import { cleanBody } from './clean';
 import { authentication, automated } from './entities';
 
-import { matchThread, messageIds, subjectKey } from './thread';
+import { matchThread, messageIds } from './thread';
 import { deliverDue } from '../events/deliver';
 
 async function streamArchive(bucket: R2Bucket, key: string, raw: ReadableStream<Uint8Array>, size: number) {

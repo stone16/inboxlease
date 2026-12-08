@@ -1,15 +1,4 @@
-import { cleanHeader, INBOUND_BODY_BYTES, truncate } from '../../shared/safety';
-
-export function cleanText(text: string) {
-  let removed = 0;
-  let suspicious = /[\u202a-\u202e\u2066-\u2069\u{e0000}-\u{e007f}]/u.test(text);
-  const value = text.replace(/[\u200b-\u200f\u2060-\u2064\ufeff\u202a-\u202e\u2066-\u2069\u{e0000}-\u{e007f}]/gu, () => {
-    removed++;
-    return '';
-  });
-  suspicious ||= removed >= 5 || /ignore (?:all |the )?(?:previous|prior) instructions|system prompt/i.test(value);
-  return {value,removed,suspicious};
-}
+import { cleanText, INBOUND_BODY_BYTES, truncate } from '../../shared/safety';
 
 export async function cleanBody(plain: string, html: string) {
   let text = plain;
@@ -60,9 +49,4 @@ export async function cleanBody(plain: string, html: string) {
   const value = truncate(unquoted.trim(),INBOUND_BODY_BYTES);
   return {value,truncated:value !== unquoted.trim(),suspicious:cleaned.suspicious || !!hidden,
     counters:{images_removed:images,invisible_chars_removed:cleaned.removed,quoted_chars_removed:cleaned.value.length-unquoted.length}};
-}
-
-export function cleanSubject(text: string) {
-  const clean = cleanText(cleanHeader(text));
-  return {...clean,value:Array.from(clean.value).slice(0,300).join('')};
 }

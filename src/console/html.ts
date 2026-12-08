@@ -157,26 +157,66 @@ dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px}dt{color:var(
   button.primary{border:2px solid ButtonText;font-weight:650}
   :focus-visible{outline-color:Highlight}
 }
+.mail-layout{display:grid;gap:16px}
+.mail-layout>section,.mail-layout>aside{min-width:0;overflow-wrap:anywhere}
+.mailboxes ul,.mail-rows{list-style:none;padding:0}
+.mail-rows li{display:grid;gap:4px;border-block-end:1px solid var(--il-line);padding:12px;background:var(--il-card)}
+.mail-rows a{font-weight:650}
+.mail-layout [aria-current]{text-decoration:underline;font-weight:700}
+.mail-messages pre{font-family:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
+.mail-reading>details,.mail-reading>section{margin-block:16px}
+.mail-reading h1{margin-top:0}
+.mail-filters{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.mail-filters select{width:100%}
+.write-link{background:var(--il-primary);color:var(--il-on-primary);border:1px solid var(--il-primary);border-radius:4px;padding:8px 16px;text-decoration:none}
+.write-link:hover{background:var(--il-ink);color:var(--il-bg)}
+.workspace-settings{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 16px}
+.mail-back{position:absolute;clip-path:inset(50%);background:var(--il-card);z-index:2}
+.mail-back:focus{clip-path:none;inset:8px auto auto 16px}
+.compact-write{display:none}
+@media(min-width:768px){
+  .mail-layout{grid-template-columns:minmax(300px,360px) minmax(0,1fr)}
+  .mailboxes{grid-column:1/-1}
+}
+@media(min-width:1200px){
+  .mail-layout{grid-template-columns:240px minmax(320px,400px) minmax(0,1fr)}
+  .mailboxes{grid-column:auto}
+}
+@media(min-width:1200px) and (min-height:600px){
+  body.mail-shell{display:grid;grid-template-rows:auto auto minmax(0,1fr);height:100dvh;overflow:hidden}
+  .mail-shell>header,.mail-shell>nav,.mail-shell>main{width:100%;max-width:90rem}
+  .mail-shell>main,.mail-layout{height:100%;min-height:0}
+  .mail-layout>section,.mail-layout>aside{min-height:0;overflow:auto;scroll-padding:8px;padding-inline:4px}
+}
+@media(max-width:767px){
+  .mailboxes,.mail-detail .mail-list,.mail-layout:not(.mail-detail) .mail-reading{display:none}
+  .compact-write{display:block}
+  .mail-back,.mail-back:focus{position:static;clip-path:none;display:block;padding:10px 16px}
+  .mail-rows a,.write-link{min-height:44px}
+}
+
 `;
 export {html};
 export function displayWord(value:string) {
   return value[0].toUpperCase()+value.slice(1).replaceAll('_',' ');
 }
 export const csrfField=(csrf:string)=>html`<input type="hidden" name="csrf" value="${csrf}">`;
-export async function page(title:string,content:HtmlEscapedString|Promise<HtmlEscapedString>,csrf:string,member?:Member,magic=true,status=200,options:{area?:string;back?:string;heading?:string;session?:boolean}={}) {
+export async function page(title:string,content:HtmlEscapedString|Promise<HtmlEscapedString>,csrf:string,member?:Member,magic=true,status=200,options:{area?:string;back?:string;heading?:string;session?:boolean;mail?:boolean;billing?:string;review?:number}={}) {
   const base=member ? '/t/'+member.slug+'/console' : '';
   const navLink=(area:string,label:string)=>html`<a href="${base}/${area}" ${options.area===area ? html`aria-current="page"` : ""}>${label}</a>`;
   return new Response(String(await html`<!doctype html><html lang="en"><meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1"><title>${title} · InboxLease</title>
-  <style>${raw(css)}</style><a class="skip" href="#main">Skip to content</a><header><strong class="brand">InboxLease</strong>
+  <style>${raw(css)}</style><body class="${options.mail ? 'mail-shell' : ''}">
+  ${options.back ? html`<a class="mail-back" href="${options.back}">Back to mail</a>` : ''}<a class="skip" href="#main">Skip to content</a><header><strong class="brand">InboxLease</strong>
   ${member ? html`<span class="workspace"><code>${member.slug}</code> · ${displayWord(member.role)}</span>` : ""}
   ${magic && (member || options.session) ? html`<details class="session"><summary>Session</summary><form action="/auth/logout" method="post">${csrfField(csrf)}<button>Sign out</button>
     <button name="all" value="yes">Sign out all devices</button></form></details>` : ""}
-  </header>${member ? html`<nav aria-label="Workspace">${navLink("queue","Queue")}${navLink("threads","Threads")}
-  ${member.role==="owner" ? html`${navLink("agents","Agents")}${navLink("domains","Domains")}` : ""}</nav>` : ""}
-  <main id="main" tabindex="-1" class="${status>=400?"problem":""}">
-  ${options.back ? html`<a class="back" href="${options.back}">Back to threads</a>` : ""}
-  <h1>${options.heading ?? title}</h1>${content}</main></html>`),{status,headers:{'Content-Type':'text/html; charset=utf-8'}});
+  </header>${member ? html`<nav aria-label="Workspace">${navLink('threads','Mail')}${navLink('queue','Review'+(options.review===undefined ? '' : ' ('+options.review+')'))}
+  <div class="workspace-settings"><span>Settings</span>
+  ${member.role==='owner' ? html`${navLink('domains','Domains')}${navLink('agents','API keys')}${navLink('webhooks','Webhooks')}` : ''}
+  ${navLink('usage','Usage')}${options.billing ? html`<a href="${options.billing}">Billing</a>` : ''}</div></nav>` : ''}
+  <main id="main" tabindex="-1" class="${status>=400 && !options.mail?"problem":""}">
+  ${options.mail ? '' : html`<h1>${options.heading ?? title}</h1>`}${content}</main></body></html>`),{status,headers:{'Content-Type':'text/html; charset=utf-8'}});
 }
 export function redirect(path:string) {
   return new Response(null,{status:303,headers:{Location:path}});

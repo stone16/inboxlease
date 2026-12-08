@@ -1,6 +1,7 @@
 import type { Member } from '../auth/identity';
 import type { Env } from '../shared/tenancy';
 import { tenantLimits } from '../core/quota';
+import { auditTimeline } from './mail';
 import { csrfField,displayWord,envelope,html } from './html';
 
 export async function usage(db:D1Database,tenant:string) {
@@ -43,13 +44,6 @@ export async function queue(env:Env,m:Member,url:URL,csrf:string) {
     FROM outbound o JOIN domains d ON d.tenant_id=o.tenant_id AND d.id=o.domain_id
     WHERE o.tenant_id=? AND o.status IN ('held','unknown')
     ORDER BY risk DESC, o.status='unknown' DESC,o.created_at,o.id LIMIT 100`).bind(tenant).all<Record<string,string|number>>();
-  const stats=await env.DB.prepare(`SELECT
-    (SELECT count(*) FROM outbound WHERE tenant_id=?1 AND status='held') held,
-    (SELECT count(*) FROM outbound WHERE tenant_id=?1 AND status='unknown') unknown,
-    (SELECT count(*) FROM outbound WHERE tenant_id=?1 AND status='failed') failed,
-    (SELECT count(*) FROM messages WHERE tenant_id=?1 AND parse_status<>'ok') deferred,
-    (SELECT count(*) FROM deliveries WHERE tenant_id=?1 AND status='dead') dead,
-    (SELECT count(*) FROM audit_log WHERE tenant_id=?1 AND action='inbound.fuse' AND at>unixepoch()-600) fuse`).bind(tenant).first<Record<string,number>>();
   const open=url.searchParams.get('open');
   const selected=open===null ? rows.results[0] : rows.results.find(row=>row.id===open);
   const recent=selected ? await env.DB.prepare(`SELECT id,body_text,entities FROM messages
@@ -109,6 +103,18 @@ ${selected.body_text}</textarea></label>${original}` : ''}
       ${status(row.status)} <strong>${row.subject}</strong><br><code>${row.to_addr}</code><br>
       ${row.name} · <code>${row.created_by}</code><br>${stamps(row.policy_reasons)}</a></li>`)}</ul>
       ${rows.results.length===100 ? html`<p>Up to 100 drafts shown.</p>` : ''}`
-      : html`<p class="empty">Nothing is waiting for approval.</p>`}</section></div>
-    <details class="telemetry"><summary>Workspace limits and queue health</summary>${await usage(env.DB,tenant)}<p>Held ${stats?.held} · Unknown ${stats?.unknown} · Failed ${stats?.failed} · Parse degraded ${stats?.deferred} · Dead webhooks ${stats?.dead} · Inbound fuses ${stats?.fuse}</p></details>`;
+      : html`<p class="empty">Nothing is waiting for approval.</p>`}</section></div>`;
+}
+
+export async function workspaceUsage(db:D1Database,tenant:string,base:string) {
+  const stats=await db.prepare(`SELECT
+    (SELECT count(*) FROM outbound WHERE tenant_id=?1 AND status='held') held,
+    (SELECT count(*) FROM outbound WHERE tenant_id=?1 AND status='unknown') unknown,
+    (SELECT count(*) FROM outbound WHERE tenant_id=?1 AND status='failed') failed,
+    (SELECT count(*) FROM messages WHERE tenant_id=?1 AND parse_status<>'ok') deferred,
+    (SELECT count(*) FROM deliveries WHERE tenant_id=?1 AND status='dead') dead,
+    (SELECT count(*) FROM audit_log WHERE tenant_id=?1 AND action='inbound.fuse' AND at>unixepoch()-600) fuse`).bind(tenant).first<Record<string,number>>();
+  return html`<h2>Workspace limits</h2>${await usage(db,tenant)}<h2>Queue health</h2>
+    <p>Held ${stats?.held} · Unknown ${stats?.unknown} · Failed ${stats?.failed} · Parse degraded ${stats?.deferred}
+    · Dead webhooks ${stats?.dead} · Inbound fuses ${stats?.fuse}</p>${await auditTimeline(db,tenant,base)}`;
 }

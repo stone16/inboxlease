@@ -16,3 +16,7 @@ export function holdReasons(subject: string, body: string, firstContact: boolean
   if (detectOtp(subject + '\n' + body, Infinity)) reasons.push('CODE_LIKE');
   return reasons;
 }
+
+export function subjectKey(subject: string) {
+  return normalizedSubject(subject).toLowerCase().replace(/\s+/g,' ').trim();
+}

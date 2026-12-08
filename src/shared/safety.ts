@@ -84,3 +84,19 @@ export function detectOtp(text: string, maxChars = 2300): {kind: 'code' | 'link'
   }
   return null;
 }
+
+export function cleanText(text: string) {
+  let removed = 0;
+  let suspicious = /[\u202a-\u202e\u2066-\u2069\u{e0000}-\u{e007f}]/u.test(text);
+  const value = text.replace(/[\u200b-\u200f\u2060-\u2064\ufeff\u202a-\u202e\u2066-\u2069\u{e0000}-\u{e007f}]/gu, () => {
+    removed++;
+    return '';
+  });
+  suspicious ||= removed >= 5 || /ignore (?:all |the )?(?:previous|prior) instructions|system prompt/i.test(value);
+  return {value,removed,suspicious};
+}
+
+export function cleanSubject(text: string) {
+  const clean = cleanText(cleanHeader(text));
+  return {...clean,value:Array.from(clean.value).slice(0,300).join('')};
+}

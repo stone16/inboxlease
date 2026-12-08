@@ -6,16 +6,16 @@ import type { EventType } from '../core/outbox';
 import { id,sha256,webhookUrl } from '../shared/safety';
 import { ToolError,type Env } from '../shared/tenancy';
 import { csrfField,html } from './html';
-import { usage } from './queue';
+import { inactiveDomains } from './mail';
 
 const events:EventType[]=['thread.ready','approval.requested','otp.received'];
 export function snippets(apiHost:string) {
   const entry={url:'https://'+apiHost+'/mcp',headers:{Authorization:'Bearer YOUR_TOKEN'}};
-  return html`<h2>MCP configuration</h2><h3>Claude</h3><pre class="copy">${JSON.stringify({mcpServers:{inboxlease:{type:'http',...entry}}},null,2)}</pre>
-    <h3>Cursor</h3><pre class="copy">${JSON.stringify({mcpServers:{inboxlease:entry}},null,2)}</pre>
-    <h3>Codex configuration values</h3><pre class="copy">${JSON.stringify({mcp_servers:{inboxlease:{url:entry.url,bearer_token_env_var:'INBOXLEASE_TOKEN'}}},null,2)}</pre>
-    <p>Set <code>INBOXLEASE_TOKEN</code> in your environment and put the values in <code>config.toml</code>.</p>
-    <pre class="copy">${'[mcp_servers.inboxlease]\nurl = "'+entry.url+'"\nbearer_token_env_var = "INBOXLEASE_TOKEN"'}</pre>`;
+  return html`<h2>MCP configuration</h2><details><summary>Claude</summary><pre class="copy">${JSON.stringify({mcpServers:{inboxlease:{type:'http',...entry}}},null,2)}</pre>
+    </details><details><summary>Cursor</summary><pre class="copy">${JSON.stringify({mcpServers:{inboxlease:entry}},null,2)}</pre>
+    </details><details><summary>Codex configuration values</summary><pre class="copy">${JSON.stringify({mcp_servers:{inboxlease:{url:entry.url,bearer_token_env_var:'INBOXLEASE_TOKEN'}}},null,2)}</pre>
+    </details><details><summary>Codex TOML</summary><p>Set <code>INBOXLEASE_TOKEN</code> in your environment and put the values in <code>config.toml</code>.</p>
+    <pre class="copy">${'[mcp_servers.inboxlease]\nurl = "'+entry.url+'"\nbearer_token_env_var = "INBOXLEASE_TOKEN"'}</pre></details>`;
 }
 export async function agentAction(env:Env,member:Member,form:URLSearchParams) {
   const tenant=member.tenant_id;
@@ -60,11 +60,8 @@ export async function agentAction(env:Env,member:Member,form:URLSearchParams) {
 
 export async function agents(env:Env,member:Member,csrf:string,secret?:{label:string;value:string}) {
   const tenant=member.tenant_id;
-  const [tokens,hooks,domains]=await env.DB.batch<Record<string,string|number>>([
+  const [tokens,domains]=await env.DB.batch<Record<string,string|number>>([
     env.DB.prepare(`SELECT id,agent_name,scopes,expires_at,revoked_at FROM tokens WHERE tenant_id=? ORDER BY created_at DESC LIMIT 100`).bind(tenant),
-    env.DB.prepare(`SELECT w.id,w.url,w.active,w.events,(SELECT count(*) FROM deliveries d
-      WHERE d.tenant_id=w.tenant_id AND d.webhook_id=w.id AND d.status='dead') dead
-      FROM webhooks w WHERE w.tenant_id=? ORDER BY w.created_at DESC LIMIT 100`).bind(tenant),
     env.DB.prepare(`SELECT id,name FROM domains WHERE tenant_id=? AND status='active' ORDER BY name LIMIT 100`).bind(tenant),
   ]);
   const base='/t/'+member.slug+'/console/agents';
@@ -79,14 +76,12 @@ export async function agents(env:Env,member:Member,csrf:string,secret?:{label:st
     return html`<li><code>${value}</code>${name ? html`<small> · ${name}</small>` : ''}</li>`;
   });
   return html`<div class="stack">${secret ? html`<section class="secret" role="status"><p>Copy this ${secret.label} now. It is shown once and cannot be retrieved.</p><pre class="copy">${secret.value}</pre><a href="${base}">Back to agent access</a></section>` : ''}
-    <section aria-labelledby="usage"><h2 id="usage">Workspace limits</h2>${await usage(env.DB,tenant)}</section>
     <section><h2>Issue a scoped token</h2>
-      ${domains.results.length===0 ? html`<p class="empty">This workspace has no active mail domains. A service administrator can configure one.</p>` : ''}
+      ${domains.results.length===0 ? inactiveDomains(env,base.slice(0,-7),true) : ''}
       <form class="agent-form" method="post" action="${base}">${csrfField(csrf)}<label>Agent (required) <input name="agent" pattern="[a-zA-Z0-9_\\-]{1,48}" required maxlength="48"></label>
       ${domain}<label>Preset <select name="preset"><option value="worker">Worker (read + draft)</option><option value="reader">Reader (read only)</option><option value="otp">OTP reader</option></select></label>
       <button class="primary" name="action" value="issue">Issue token</button></form>
       <p>OTP access is separate. This release issues no send scope.</p></section>
-    <section>${snippets(env.API_HOST)}</section>
     <section><h2>Issued tokens</h2>
       ${tokens.results.length ? html`<p>Revoking a token blocks the agent’s next call.</p>
         <table class="agents-table" role="table"><thead><tr role="row"><th role="columnheader">Agent</th><th role="columnheader">Scope</th><th role="columnheader">Expiry</th><th role="columnheader">Action</th></tr></thead>
@@ -95,7 +90,23 @@ export async function agents(env:Env,member:Member,csrf:string,secret?:{label:st
           <td role="cell" class="fixed-cell" data-label="Expiry">${row.expires_at ? new Date(Number(row.expires_at)*1000).toISOString().slice(0,10) : '—'}</td>
           <td role="cell" data-label="Action">${row.revoked_at ? 'Revoked' : action('revoke',String(row.id))}</td></tr>`)}</tbody></table>`
         : html`<p class="empty">No tokens issued.</p>`}</section>
-    <section><h2>Webhooks</h2><form class="agent-form" method="post" action="${base}">${csrfField(csrf)}
+    <section>${snippets(env.API_HOST)}</section></div>`;
+}
+
+export async function webhooks(env:Env,member:Member,csrf:string,secret?:{label:string;value:string}) {
+  const tenant=member.tenant_id;
+  const [hooks,domains]=await env.DB.batch<Record<string,string|number>>([
+    env.DB.prepare(`SELECT w.id,w.url,w.active,w.events,(SELECT count(*) FROM deliveries d
+      WHERE d.tenant_id=w.tenant_id AND d.webhook_id=w.id AND d.status='dead') dead
+      FROM webhooks w WHERE w.tenant_id=? ORDER BY w.created_at DESC LIMIT 100`).bind(tenant),
+    env.DB.prepare("SELECT id,name FROM domains WHERE tenant_id=? AND status='active' ORDER BY name LIMIT 100").bind(tenant),
+  ]);
+  const base='/t/'+member.slug+'/console/webhooks';
+  const domain=html`<label>Domain (required) <select name="domain" required><option value="">Select</option>${domains.results.map(row=>html`<option value="${row.id}">${row.name}</option>`)}<option value="*">All active workspace domains</option></select></label>`;
+  const action=(name:string,value:string)=>html`<form method="post" action="${base}">${csrfField(csrf)}
+    <input type="hidden" name="id" value="${value}"><button name="action" value="${name}">${name==='revoke'?'Revoke':'Disable'}</button></form>`;
+  return html`<div class="stack">${secret ? html`<section class="secret" role="status"><p>Copy this ${secret.label} now. It is shown once and cannot be retrieved.</p><pre class="copy">${secret.value}</pre></section>` : ''}
+    <section><h2>Register a webhook</h2><form class="agent-form" method="post" action="${base}">${csrfField(csrf)}
       <label>HTTPS endpoint (required) <input name="url" type="url" required></label>${domain}
       <fieldset><legend>Events</legend>${events.map(event=>html`<label><input name="event" type="checkbox" value="${event}">${event}</label>`)}</fieldset>
       <button name="action" value="register">Register webhook</button></form>

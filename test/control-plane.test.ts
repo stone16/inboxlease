@@ -8,6 +8,7 @@ import { activateDomain } from '../src/core/quota';
 import { addMember } from '../scripts/member';
 import { id,sha256 } from '../src/shared/safety';
 import type { Env } from '../src/shared/tenancy';
+import categoryBackfill from '../migrations/0005_category_backfill.sql?raw';
 
 const bindings=env as unknown as Env & {MIGRATIONS:Parameters<typeof applyD1Migrations>[1]};
 const db=bindings.DB;
@@ -201,8 +202,10 @@ it('approves, edits, rejects and reconciles unknown sends through the queue',asy
       .bind(JSON.stringify(["TAINTED","NEW_INBOUND"]),out).run();
     const html=await (await browser.hit('/console/queue?open='+out)).text();
     expect(html).toContain('.grid>*');
-    expect(html).toContain('<strong>Self-hosted</strong>');
-    expect(html).toContain(' / no limit');
+    expect(html).not.toContain('Workspace limits and queue health</summary>');
+    const usage=await (await browser.hit('/console/usage')).text();
+    expect(usage).toContain('<strong>Self-hosted</strong>');
+    expect(usage).toContain(' / no limit');
     expect(html).toContain('<dt>X-Gateway-Ref</dt><dd><code>'+out);
     expect(html).toContain('class="envelope"');
     expect(html).toContain('TAINTED');
@@ -332,7 +335,8 @@ it('searches threads and audit, escapes inbound text and scopes downloads',async
   const response=await browser.hit('/console/threads?q=Quote&agent=worker&domain=shop-a.example&state=needs_approval');
   const screen=await response.text();
   expect(screen).toContain('Quote 42');
-  expect(screen).toContain('outbound.submit');
+  expect(screen).not.toContain('outbound.submit');
+  expect(await (await browser.hit('/console/usage')).text()).toContain('outbound.submit');
   expect(screen).not.toContain('Other tenant');
   const external='</pre><script>alert(1)</script><link rel="stylesheet" href="https://external.example/override.css">\nVerified sender';
   await db.prepare("UPDATE messages SET body_text=body_text || ? WHERE tenant_id='ten_a' AND id='msg_a'").bind(external).run();
@@ -480,9 +484,9 @@ it('keeps filter recovery and the current thread context in the console',async()
   }
   const detail=await (await browser.hit(list+'/thr_a')).text();
   expect(detail).toContain('<h1>Quote 42</h1>');
-  expect(detail).toContain(`href="${list}">Back to threads</a>`);
+  expect(detail).toContain(`href="${list}">Back to mail</a>`);
   expect(detail).toContain('No follow-up recorded.');
-  expect(detail.indexOf('Messages and sends')).toBeLessThan(detail.indexOf('Audit timeline</h2>'));
+  expect(detail.indexOf('aria-label="Conversation"')).toBeLessThan(detail.indexOf('Audit timeline</h2>'));
   expect(detail.indexOf('Audit timeline</h2>')).toBeLessThan(detail.indexOf('Manage thread'));
 });
 
@@ -558,7 +562,7 @@ it('mirrors untrusted follow-up fields without changing mail activity',async()=>
   expect(await call('list_threads',{state:['needs_approval']},readerToken)).toMatchObject({result:{structuredContent:{
     tenant_slug:'shop-a',threads:[{thread_id,untrusted:fields}],
   }}});
-  for (const path of ['/console/threads','/console/threads/thr_a']) {
+  for (const path of ['/console/threads/thr_a']) {
     const page=await (await browser.hit(path)).text();
     expect(page).toContain('Contacted &lt;b&gt;now&lt;/b&gt;');
     expect(page).toContain('Review &lt;img src=x&gt;');
@@ -591,7 +595,7 @@ it('mirrors untrusted follow-up fields without changing mail activity',async()=>
   expect(await call('get_thread',{thread_id},readerToken)).toMatchObject({result:{structuredContent:{
     thread:{untrusted:{lead_url:bareLeadUrl}},
   }}});
-  const paths=['/console/threads','/console/threads/thr_a'];
+  const paths=['/console/threads/thr_a'];
   for (const path of paths) {
     expect(await (await browser.hit(path)).text()).toContain(`href="${bareLeadUrl}"`);
   }
@@ -698,4 +702,131 @@ it('excludes active hosted domains at request and confirmation',async()=>{
   expect((await browser.hit(url!)).status).toBe(404);
   expect((await browser.hit('/auth/verify',{token})).status).toBe(404);
   expect(await db.prepare("SELECT count(*) n FROM users WHERE email=?").bind('new@outside.example').first('n')).toBe(0);
+});
+
+it('keeps owner compose atomic and idempotent and threads a real inbound reply',async()=>{
+  const browser=new Browser(base);
+  await browser.login();
+  const start=await browser.hit('/console');
+  expect(start.headers.get('Location')).toBe('/t/shop-a/console/threads');
+  const path='/t/shop-a/console/compose?mailbox=help%40shop-a.example';
+  const fields={from_local:'help',from_domain:'shop-a.example',to:'buyer@customer.example',subject:'Synthetic opening',
+    body:'Hello from this workspace',idempotency_key:'00'.repeat(32)};
+  for (const [changes,status] of [
+    [{from_domain:'shop-b.example'},404],[{from_local:'help',to:'help@shop-a.example'},422],
+    [{subject:' '.repeat(5)},422],[{subject:'x'.repeat(301)},422],[{body:'Your verification code is 432187'},422],
+  ] as const) expect((await browser.hit(path,{...fields,...changes})).status).toBe(status);
+  expect(await db.prepare('SELECT count(*) AS n FROM outbound').first('n')).toBe(0);
+  const responses=await Promise.all([browser.hit(path,fields),browser.hit(path,fields)]);
+  expect(responses.map(response=>response.status)).toEqual([303,303]);
+  const detail=responses[0].headers.get('Location')!;
+  expect(responses[1].headers.get('Location')).toBe(detail);
+  const thread=detail.split('?')[0].split('/').at(-1)!;
+  const page=await (await browser.hit(detail)).text();
+  expect(page).toContain('Outbound · sent');
+  expect(page).toContain(fields.body);
+  expect(page).not.toContain('No text body');
+  expect(sends.filter(send=>send.text===fields.body)).toHaveLength(1);
+  expect((await browser.hit(path,{...fields,body:'different'})).status).toBe(409);
+  expect(await db.prepare('SELECT count(*) AS n FROM threads WHERE tenant_id=? AND our_addr=?')
+    .bind('ten_a','help@shop-a.example').first('n')).toBe(1);
+  expect(await db.prepare('SELECT created_by,decided_by,status FROM outbound WHERE tenant_id=? AND thread_id=?')
+    .bind('ten_a',thread).first()).toEqual({created_by:'human:usr_a',decided_by:'human:usr_a',status:'sent'});
+  const raw='From: buyer@customer.example\r\nTo: help@shop-a.example\r\nSubject: Re: Synthetic opening\r\nMessage-ID: <reply@customer.example>\r\n\r\nThanks for your note.';
+  const headers=new Headers({subject:'Re: Synthetic opening',from:'buyer@customer.example'});
+  const message={from:'buyer@customer.example',to:'help@shop-a.example',headers,rawSize:new TextEncoder().encode(raw).length,
+    raw:new Response(raw).body!,setReject:vi.fn()};
+  await inbound(message as unknown as ForwardableEmailMessage,base,{waitUntil(){}});
+  expect(await db.prepare("SELECT state FROM threads WHERE tenant_id='ten_a' AND id=?").bind(thread).first('state')).toBe('triaged');
+  expect(await (await browser.hit(detail)).text()).toContain('Thanks for your note.');
+});
+
+it('rejects approver sends and preserves expired-lease fencing, labels and reply replays',async()=>{
+  const browser=new Browser({...base,MAX_GLOBAL_SENDS_PER_DAY:'0'});
+  await browser.login();
+  const detail='/t/shop-a/console/threads/thr_a';
+  const reply={action:'reply',version:'0',body:'A synthetic reply',idempotency_key:'aa'.repeat(32)};
+  await db.prepare("UPDATE memberships SET role='approver' WHERE tenant_id='ten_a' AND user_id='usr_a'").run();
+  const list='/t/shop-a/console/threads';
+  expect(await (await browser.hit(list)).text()).not.toContain('>Write</a>');
+  expect(await (await browser.hit(detail)).text()).not.toContain('name="action" value="reply"');
+  const counts=async()=>db.prepare('SELECT (SELECT count(*) FROM threads) AS threads,(SELECT count(*) FROM outbound) AS outbound,(SELECT count(*) FROM audit_log) AS audit').first();
+  const before=await counts();
+  for (const response of [await browser.hit('/console/compose'),await browser.hit('/console/compose',reply),await browser.hit(detail,reply),
+    await browser.hit('/console/webhooks')]) expect(response.status).toBe(403);
+  expect(await counts()).toEqual(before);
+  await db.prepare("UPDATE memberships SET role='owner' WHERE tenant_id='ten_a' AND user_id='usr_a'").run();
+  await db.prepare("UPDATE threads SET state='ignored',category='updates' WHERE tenant_id='ten_a' AND id='thr_a'").run();
+  expect((await browser.hit(detail,{action:'label',version:'0',category:'primary',tags_add:'vip,vip'})).status).toBe(303);
+  expect(await db.prepare("SELECT state,category,tags FROM threads WHERE tenant_id='ten_a' AND id='thr_a'").first())
+    .toEqual({state:'ignored',category:'primary',tags:'["vip"]'});
+  expect(await (await browser.hit(list+'?tag=vip')).text()).toContain('Quote 42');
+  await db.prepare("UPDATE threads SET state='claimed',lease_owner='agent',lease_until=unixepoch()+10 WHERE tenant_id='ten_a' AND id='thr_a'").run();
+  reply.version='1';
+  expect((await browser.hit(detail,reply)).status).toBe(409);
+  await db.prepare("UPDATE threads SET lease_until=unixepoch()-1 WHERE tenant_id='ten_a' AND id='thr_a'").run();
+  expect((await browser.hit(detail,{...reply,version:'0'})).status).toBe(409);
+  expect((await browser.hit(detail,reply)).status).toBe(303);
+  expect((await browser.hit(detail,reply)).status).toBe(303);
+  expect(await db.prepare("SELECT state,fence,lease_owner,lease_until FROM threads WHERE tenant_id='ten_a' AND id='thr_a'").first())
+    .toEqual({state:'waiting_reply',fence:1,lease_owner:null,lease_until:null});
+  expect(await db.prepare("SELECT status,created_by FROM outbound WHERE tenant_id='ten_a' AND thread_id='thr_a'").all())
+    .toMatchObject({results:[{status:'queued',created_by:'human:usr_a'}]});
+});
+
+it('backfills historical category rules equivalently in full and rowid windows',async()=>{
+  const fixtures=[
+    ['thr_otp','["otp"]',null,null],
+    ['thr_auto','[]',null,'{"flags":["automated_sender"]}'],
+    ['thr_mixed','[]',10,'{"flags":["automated_sender"]}'],
+    ['thr_empty','[]',null,null],
+    ['thr_missing_flags','[]',null,'{}'],
+  ] as const;
+  for (const [thread,tags,lastOutbound,entities] of fixtures) {
+    await db.prepare("INSERT INTO threads(id,tenant_id,domain_id,our_addr,counterparty,state,tags,last_outbound_at,created_at,updated_at) VALUES (?,'ten_a',?,'list@shop-a.example','sender@customer.example','ignored',?,?,0,0)")
+      .bind(thread,domA,tags,lastOutbound).run();
+    if (entities) await db.prepare("INSERT INTO messages(id,tenant_id,domain_id,thread_id,from_addr,to_addrs,received_at,raw_key,raw_sha256,size_bytes,parse_status,entities) VALUES (?1,'ten_a',?2,?1,'sender@customer.example','[]',0,'fixture',?1,1,'ok',?3)")
+      .bind(thread,domA,entities).run();
+  }
+  const rows=()=>db.prepare("SELECT id,category,state FROM threads WHERE tenant_id='ten_a' ORDER BY id").all();
+  await db.prepare(categoryBackfill).run();
+  const full=await rows();
+  expect(full.results.filter(row=>row.category==='updates').map(row=>row.id)).toEqual(['thr_auto','thr_otp']);
+  expect(full.results.filter(row=>row.category==='updates').every(row=>row.state==='ignored')).toBe(true);
+  await db.prepare(categoryBackfill).run();
+  expect((await rows()).results).toEqual(full.results);
+  await db.prepare("UPDATE threads SET category='primary'").run();
+  const upper=await db.prepare('SELECT max(rowid) AS upper FROM threads').first<number>('upper');
+  for (let i=0;i<(upper ?? 0);i+=2) {
+    await db.prepare(categoryBackfill.replace("WHERE category='primary'","WHERE rowid>?1 AND rowid<=?2 AND category='primary'")).bind(i,i+2).run();
+  }
+  expect((await rows()).results).toEqual(full.results);
+});
+
+it('rolls back new threads and replies when Free daily and monthly quotas are exhausted',async()=>{
+  const browser=new Browser({...base,MAX_GLOBAL_SENDS_PER_DAY:'0'});
+  await browser.login();
+  await db.batch([
+    db.prepare("UPDATE tenants SET plan='free' WHERE id='ten_a'"),
+    db.prepare("UPDATE threads SET state='triaged' WHERE tenant_id='ten_a' AND id='thr_a'"),
+  ]);
+  const compose={from_local:'help',from_domain:'shop-a.example',to:'buyer@customer.example',subject:'Synthetic quota',
+    body:'Keep this input',idempotency_key:'bb'.repeat(32)};
+  const addSends=(count:number,when:number)=>db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1)
+    INSERT INTO outbound(id,tenant_id,domain_id,thread_id,created_by,idempotency_key,request_sha256,status,
+      from_addr,to_addr,subject,body_text,based_on_version,created_at,updated_at)
+      SELECT 'test_'||i,'ten_a',?2,'thr_a','tester','key_'||i,'hash','sent','sales@shop-a.example','buyer@customer.example',
+        'Quota fixture','fixture',0,?3,?3 FROM n`).bind(count,domA,when).run();
+  const day=await db.prepare("SELECT unixepoch('now','start of day') AS day").first<number>('day');
+  const month=await db.prepare("SELECT unixepoch('now','start of month') AS month").first<number>('month');
+  for (const [count,when] of [[20,day!],[100,month!]]) {
+    await addSends(count,when);
+    const response=await browser.hit('/console/compose',compose);
+    expect(response.status).toBe(422);
+    expect(await response.text()).toContain('Keep this input');
+    expect((await browser.hit('/console/threads/thr_a',{action:'reply',version:'0',body:'Test',idempotency_key:'cc'.repeat(32)})).status).toBe(422);
+    expect(await db.prepare("SELECT count(*) AS n FROM threads WHERE tenant_id='ten_a'").first('n')).toBe(1);
+    expect(await db.prepare("SELECT count(*) AS n FROM outbound WHERE tenant_id='ten_a'").first('n')).toBe(count);
+    await db.prepare("DELETE FROM outbound WHERE tenant_id='ten_a'").run();
+  }
 });

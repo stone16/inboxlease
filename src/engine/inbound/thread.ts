@@ -1,11 +1,5 @@
-import { normalizedSubject } from '../../core/policy';
-
 export function messageIds(value: string) {
   return (value.match(/<[^<>\s]{1,254}>/g) ?? []).slice(0,128);
-}
-
-export function subjectKey(subject: string) {
-  return normalizedSubject(subject).toLowerCase().replace(/\s+/g,' ').trim();
 }
 
 export async function matchThread(db: D1Database, tenant: string, domain: string, our: string, other: string, key: string, refs: string[]) {

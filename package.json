@@ -1,6 +1,6 @@
 {
   "name": "inboxlease",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "scripts": {
     "test": "vitest run && node --test test/cli.integration.mjs",
     "typecheck": "tsc --noEmit",

@@ -20,6 +20,8 @@ export interface Env {
   POLICY_AUD?: string;
   TEAM_DOMAIN?: string;
   MAX_GLOBAL_SENDS_PER_DAY?: string;
+  BILLING_PATH?: string;
+  SUPPORT_EMAIL?: string;
 }
 
 export function domainIds(principal: Principal, action: string) {
