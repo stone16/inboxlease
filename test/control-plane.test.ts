@@ -710,12 +710,17 @@ it('keeps owner compose atomic and idempotent and threads a real inbound reply',
   const start=await browser.hit('/console');
   expect(start.headers.get('Location')).toBe('/t/shop-a/console/threads');
   const path='/t/shop-a/console/compose?mailbox=help%40shop-a.example';
+  await db.prepare("INSERT INTO domains(id,tenant_id,name,status,created_at,updated_at) VALUES ('disabled','ten_a','disabled.example','disabled',0,0)").run();
   const fields={from_local:'help',from_domain:'shop-a.example',to:'buyer@customer.example',subject:'Synthetic opening',
     body:'Hello from this workspace',idempotency_key:'00'.repeat(32)};
   for (const [changes,status] of [
-    [{from_domain:'shop-b.example'},404],[{from_local:'help',to:'help@shop-a.example'},422],
+    [{from_domain:'shop-b.example'},404],[{from_domain:'disabled.example'},404],[{from_local:'help',to:'help@shop-a.example'},422],
     [{subject:' '.repeat(5)},422],[{subject:'x'.repeat(301)},422],[{body:'Your verification code is 432187'},422],
   ] as const) expect((await browser.hit(path,{...fields,...changes})).status).toBe(status);
+  const sameLoginSender=new Browser({...base,LOGIN_FROM:'help@shop-a.example'});
+  for (const [key,value] of browser.jar) sameLoginSender.jar.set(key,value);
+  expect((await sameLoginSender.hit(path,fields)).status).toBe(422);
+  expect(await (await browser.hit('/console/threads?mailbox=sales%40shop-b.example')).text()).toContain('No threads match these filters.');
   expect(await db.prepare('SELECT count(*) AS n FROM outbound').first('n')).toBe(0);
   const responses=await Promise.all([browser.hit(path,fields),browser.hit(path,fields)]);
   expect(responses.map(response=>response.status)).toEqual([303,303]);
