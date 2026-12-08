@@ -83,12 +83,6 @@ pre,code,.tab{font:.875rem/1.45 ui-monospace,"SF Mono",Menlo,Consolas,"Liberatio
 .filter-panel summary{font-weight:650}
 .filters{display:grid;grid-template-columns:repeat(5,minmax(0,1fr)) auto;gap:8px 12px;align-items:end;margin:8px 0}
 .filter-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-@supports selector(details::details-content){
-  @media(min-width:48rem){
-    .filter-panel::details-content{content-visibility:visible}
-    .filter-panel > summary{display:none}
-  }
-}
 .filters label{margin:0}.filters input{width:100%;min-width:0}
 td:is([data-label=Domain],[data-label=Subject]),.agents-table td[data-label=Agent]{overflow-wrap:anywhere}
 label{display:block;margin:6px 0;font-size:.875rem}label:has(input[type=checkbox]){display:flex;align-items:center;gap:8px;min-height:32px}
@@ -162,6 +156,7 @@ dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px}dt{color:var(
 .mailboxes ul,.mail-rows{list-style:none;padding:0}
 .mail-rows li{display:grid;gap:4px;border-block-end:1px solid var(--il-line);padding:12px;background:var(--il-card)}
 .mail-rows a{font-weight:650}
+.mail-rows li:has([aria-current]){background:var(--il-muted);border-inline-start:3px solid var(--il-primary)}
 .mail-layout [aria-current]{text-decoration:underline;font-weight:700}
 .mail-messages pre{font-family:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
 .mail-reading>details,.mail-reading>section{margin-block:16px}
@@ -181,6 +176,13 @@ dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px}dt{color:var(
 @media(min-width:1200px){
   .mail-layout{grid-template-columns:240px minmax(320px,400px) minmax(0,1fr)}
   .mailboxes{grid-column:auto}
+  .mail-filters{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@supports selector(details::details-content){
+  @media(min-width:1200px){
+    .mailboxes details::details-content{content-visibility:visible}
+    .mailboxes summary{display:none}
+  }
 }
 @media(min-width:1200px) and (min-height:600px){
   body.mail-shell{display:grid;grid-template-rows:auto auto minmax(0,1fr);height:100dvh;overflow:hidden}
@@ -193,6 +195,7 @@ dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px}dt{color:var(
   .compact-write{display:block}
   .mail-back,.mail-back:focus{position:static;clip-path:none;display:block;padding:10px 16px}
   .mail-rows a,.write-link{min-height:44px}
+  .mail-filters select,.mail-filters input{min-height:44px}
 }
 
 `;

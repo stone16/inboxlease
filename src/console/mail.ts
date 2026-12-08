@@ -29,11 +29,12 @@ export function inactiveDomains(env:Env,base:string,owner:boolean) {
 }
 const options=(values:string[],selected:string|null,words=false)=>values.map(value=>html`<option value="${value}"
   ${value===selected ? html`selected` : ''}>${words ? displayWord(value) : value}</option>`);
-function sendFields(csrf:string,form?:SendForm) {
+function sendFields(csrf:string,form?:SendForm,tainted=false) {
   return html`${csrfField(csrf)}<input type="hidden" name="idempotency_key"
     value="${form?.error?.code==='IDEMPOTENCY_MISMATCH' ? randomToken() : form?.key || randomToken()}">
     <label>Message <textarea name="body" rows="5" required>${form?.body ?? ''}</textarea></label>
-    <label><input name="acknowledged" type="checkbox" value="yes"> I reviewed the sending warnings</label>`;
+    ${tainted || form?.error?.code==='CONFIRMATION_REQUIRED' ? html`<label>
+      <input name="acknowledged" type="checkbox" value="yes"> I reviewed the sending warnings</label>` : ''}`;
 }
 function feedback(env:Env,base:string,error?:ToolError) {
   if (!error) return '';
@@ -104,7 +105,7 @@ export async function mail(env:Env,member:Member,base:string,url:URL,csrf:string
     selection ? composer(env,base,csrf,params,domains.results.map(domain=>domain.name),form) : html`<p>Select a thread</p>`;
   if (!read) return null;
   return html`<div class="mail-layout ${selection ? 'mail-detail' : ''}">
-    <aside class="mailboxes" aria-label="Mailboxes"><details open><summary>Mailboxes and categories</summary>
+    <aside class="mailboxes" aria-label="Mailboxes"><details><summary>Mailboxes and categories</summary>
       ${write}<ul><li><a href="${filterLink('mailbox')}" ${current('mailbox',null)}>All mail</a></li></ul>
       ${domains.results.map(domain=>{
         const group=addresses.results.filter(address=>address.name===domain.name);
@@ -233,7 +234,7 @@ async function reader(env:Env,member:Member,base:string,csrf:string,params:URLSe
       ${row.active_lease ? html`<p>An agent has an active lease. Open Details to force release it.</p>` : ''}
       ${inflight ? html`<p>Outbound in progress. ${['held','unknown'].includes(inflight.status) ? html`<a href="${base}/queue?open=${inflight.id}">Open Review</a>` : ''}</p>` : ''}
       <form class="decision" method="post" action="${path}">${revision}<input type="hidden" name="action" value="reply">
-        ${sendFields(csrf,form)}<button class="primary" ${row.active_lease || inflight ? html`disabled` : ''}>Send</button></form></section>` : ''}
+        ${sendFields(csrf,form,!!row.tainted)}<button class="primary" ${row.active_lease || inflight ? html`disabled` : ''}>Send</button></form></section>` : ''}
     <details><summary>Details</summary>
       <section><h2>Classification and tags</h2><form class="decision" method="post" action="${path}">${csrfField(csrf)}${revision}
         <label>Category <select name="category">${options(categories,row.category,true)}</select></label>
