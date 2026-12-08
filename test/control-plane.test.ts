@@ -479,7 +479,7 @@ it('keeps filter recovery and the current thread context in the console',async()
     expect(response.status).toBe(200);
     const content=await response.text();
     expect(content).not.toMatch(/<details class="filter-panel"[^>]*\bopen\b/);
-    expect(content).toContain('class="filter-selection">Search: '+query+'</span>');
+    expect(content).toContain('class="filter-selection">Search: '+query+'</p>');
     expect(content).toContain(`href="${list}">Clear filters</a>`);
     expect(content.includes('>Quote 42</a>')).toBe(matched);
     expect(content.includes('No threads match these filters.')).toBe(!matched);
@@ -730,7 +730,7 @@ it('keeps owner compose atomic and idempotent and threads a real inbound reply',
   expect(responses[1].headers.get('Location')).toBe(detail);
   const thread=detail.split('?')[0].split('/').at(-1)!;
   const page=await (await browser.hit(detail)).text();
-  expect(page).toContain('Outbound · sent');
+  expect(page).toContain('Outbound · Sent');
   expect(page).toContain(fields.body);
   expect(page).not.toContain('No text body');
   expect(sends.filter(send=>send.text===fields.body)).toHaveLength(1);

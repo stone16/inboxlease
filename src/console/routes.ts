@@ -42,7 +42,7 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
       response.headers.append('Set-Cookie',setCookie(loginCookie,binding,900));
       return response;
     }
-    return show(page('Sign in',html`<p>Sign-in links work once, for 15 minutes, in the browser that requested them.</p><form class="auth-form" action="/auth/login" method="post">${csrfField(csrf)}
+    return show(page('Sign in',html`<p>One-time link, valid 15 minutes in this browser.</p><form class="auth-form" action="/auth/login" method="post">${csrfField(csrf)}
       <label>Email address <input name="email" type="email" required maxlength="254" autocomplete="email"></label><button class="primary">Send sign-in link</button></form>`,csrf));
   }
   if (path==='/auth/verify') {
@@ -85,7 +85,7 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
   const area=route?.[2] || 'threads';
   const fail=(status:number,title:string,copy:string,back:string,link:string,code?:string)=>
     show(problem(status,title,copy,back,link,csrf,member,magic,code));
-  const ownerOnly=()=>fail(403,'Forbidden','Only workspace owners can open this page.',base+'/queue','Back to queue');
+  const ownerOnly=()=>fail(403,'Forbidden','Only workspace owners can open this page.',base+'/queue','Back to review');
   if ((!route || !route[2]) && !form) return redirect(base+'/threads');
   const review=await env.DB.prepare("SELECT count(*) AS total FROM outbound WHERE tenant_id=? AND status IN ('held','unknown')")
     .bind(member.tenant_id).first<number>('total');
@@ -202,17 +202,16 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
           .bind(member.tenant_id).all<{name:string;status:string;auto_send:number}>(),
         env.DB.prepare(`SELECT 1 FROM domains WHERE tenant_id=? AND status='active' LIMIT 1`).bind(member.tenant_id).first(),
       ]);
-      return render('Domains',html`${domains.results.length ? html`<table role="table"><thead><tr role="row"><th role="columnheader">Domain</th><th role="columnheader">Status</th><th role="columnheader">Owner sending</th><th role="columnheader">Auto-send</th></tr></thead>
-        <tbody>${domains.results.map(row=>html`<tr role="row"><td role="cell" data-label="Domain">${row.name}</td><td role="cell" data-label="Status"><span class="stamp neutral">${displayWord(row.status)}</span></td><td role="cell" data-label="Owner sending">${row.status==='active'?'Available':'Unavailable'}</td><td role="cell" data-label="Auto-send">${row.auto_send?'On':'Off'}</td></tr>`)}</tbody></table>` : ''}
-        ${active ? '' : inactiveDomains(env,base,true)}
-        <p>Configure one SPF record, DKIM and DMARC. Use SPF <code>-all</code> for receive-only domains.</p>`);
+      return render('Domains',html`${domains.results.length ? html`<table role="table"><thead><tr role="row"><th role="columnheader">Domain</th><th role="columnheader">Status</th><th role="columnheader">Sending</th><th role="columnheader">Auto-send</th></tr></thead>
+        <tbody>${domains.results.map(row=>html`<tr role="row"><td role="cell" data-label="Domain">${row.name}</td><td role="cell" data-label="Status"><span class="stamp neutral">${displayWord(row.status)}</span></td><td role="cell" data-label="Sending">${row.status==='active'?'Available':'Unavailable'}</td><td role="cell" data-label="Auto-send">${row.auto_send?'On':'Off'}</td></tr>`)}</tbody></table>` : ''}
+        ${active ? html`<p>Requires SPF (<code>-all</code> if receive-only), DKIM and DMARC.</p>` : inactiveDomains(env,base,true,'domains')}`);
     }
   } catch (error) {
-    if (!(error instanceof ToolError)) return fail(500,'Request failed','Reload the workspace queue and try again.',base+'/queue','Back to queue');
+    if (!(error instanceof ToolError)) return fail(500,'Request failed','Reload Review and try again.',base+'/queue','Back to review');
     if (error.code==='NOT_FOUND') return missing();
     const thread=area.startsWith('threads/');
     const back=base+'/'+(thread || ['agents','webhooks'].includes(area) ? area : 'queue');
-    const destination=thread?'thread':area==='agents'?'API keys':area==='webhooks'?'Webhooks':'queue';
+    const destination=thread?'thread':area==='agents'?'API keys':area==='webhooks'?'Webhooks':'review';
     const link='Back to '+destination;
     if (error.code==='STALE_CONTEXT') {
       return fail(409,'Action unavailable',`This action could not be applied. Reload the ${destination} to review its current state.`,back,link);

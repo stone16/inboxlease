@@ -50,7 +50,7 @@ export async function message(env:{DB:D1Database;MAIL:R2Bucket},tenant:string,ba
   }
   const link=base+'/messages/'+id;
   return html`<p><a href="${base}/threads/${row.thread_id}">Back to thread</a></p>
-    <dl><dt>From</dt><dd>${row.from_name} &lt;${row.from_addr}&gt;</dd><dt>Subject</dt><dd>${row.subject}</dd><dt>Parsing</dt><dd><span class="stamp ${row.parse_status==='ok'?'neutral':'attention'}">${row.parse_status==='ok'?'Parsed':row.parse_status}</span></dd></dl>
+    <dl><dt>From</dt><dd>${row.from_name} &lt;${row.from_addr}&gt;</dd><dt>Subject</dt><dd>${row.subject}</dd>${row.parse_status==='ok' ? '' : html`<dt>Parsing</dt><dd><span class="stamp attention">${row.parse_status}</span></dd>`}</dl>
     ${row.subject==='[OTP]' ? envelope(otpPlaceholder) : row.body_text ? envelope(row.body_text) : html`<p>No text body.</p>`}
     ${row.subject==='[OTP]' ? '' : attachmentCards(JSON.parse(row.entities) as MailEntities,link,allowed)}
     ${allowed ? html`<a href="${link}/raw">Download .eml</a>` : ''}`;

@@ -26,8 +26,8 @@ nav a[aria-current]{border-block-end-color:var(--il-primary);font-weight:650}
 a{color:inherit;text-underline-offset:3px;display:inline-block;min-height:24px;padding-block:2px}
 a:hover{color:var(--il-primary)}
 h1,h2,h3{font-weight:650;line-height:1.2;margin:0 0 12px;overflow-wrap:anywhere}
-h1{font-size:2rem}h2{font-size:1.25rem}h3{font-size:1rem}
-p{max-width:72ch;margin:8px 0}main{padding-block:24px}
+h1{font-size:1.5rem}h2{font-size:1.125rem}h3{font-size:1rem}
+p{max-width:72ch;margin:8px 0}main{padding-block:16px}
 main > .back{margin-bottom:8px}
 .stack > * + *,main > .stack + *,main > .result-section + *{margin-block-start:24px}
 .section-heading{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 16px;justify-content:space-between}
@@ -67,7 +67,7 @@ table{width:100%;border-collapse:collapse;text-align:left;background:var(--il-ca
 .review-meta:not(.recipient),.review-meta:not(.recipient) code{font-size:12px}
 .queue-list ul{list-style:none;padding:0;margin:0;background:var(--il-card)}
 .queue-list a{display:block;padding:10px 12px;border-bottom:1px solid var(--il-line);border-inline-start:3px solid transparent;text-decoration:none}
-.queue-list a strong{text-decoration:underline;text-underline-offset:3px}
+.queue-list a:hover strong,.queue-list a:focus-visible strong{text-decoration:underline;text-underline-offset:3px}
 .queue-list a:hover,.queue-list a[aria-current=true]{background:var(--il-muted)}
 .queue-list a[aria-current=true]{border-inline-start-color:var(--il-primary)}
 pre,code,.tab{font:.875rem/1.45 ui-monospace,"SF Mono",Menlo,Consolas,"Liberation Mono","Noto Sans Mono CJK SC",monospace;overflow-wrap:anywhere}pre{white-space:pre-wrap;margin:8px 0 0}
@@ -193,7 +193,7 @@ dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px}dt{color:var(
 @media(forced-colors:active){.monogram,.stamp.topic,.attachment-card{border-color:CanvasText}}
 .mail-rows a{font-weight:650}
 .mail-rows li:has([aria-current]){background:var(--il-muted);border-inline-start:3px solid var(--il-primary)}
-.mail-layout [aria-current]{text-decoration:underline;font-weight:700}
+.mail-layout [aria-current]{font-weight:700}
 .mail-messages pre{font-family:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
 .mail-reading>details,.mail-reading>section{margin-block:16px}
 .mail-reading h1{margin-top:0}
@@ -201,7 +201,7 @@ dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px}dt{color:var(
 .mail-filters select{width:100%}
 .write-link{background:var(--il-primary);color:var(--il-on-primary);border:1px solid var(--il-primary);border-radius:4px;padding:8px 16px;text-decoration:none}
 .write-link:hover{background:var(--il-ink);color:var(--il-bg)}
-.workspace-settings{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 16px}
+
 .mail-back{position:absolute;clip-path:inset(50%);background:var(--il-card);z-index:2}
 .mail-back:focus{clip-path:none;inset:8px auto auto 16px}
 .compact-write{display:none}
@@ -216,8 +216,8 @@ dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px}dt{color:var(
 }
 @supports selector(details::details-content){
   @media(min-width:1200px){
-    .mailboxes details::details-content{content-visibility:visible}
-    .mailboxes summary{display:none}
+    .mailboxes>details::details-content{content-visibility:visible}
+    .mailboxes>details>summary{display:none}
   }
 }
 @media(min-width:1200px) and (min-height:600px){
@@ -235,10 +235,130 @@ dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px}dt{color:var(
   .mail-filters select,.mail-filters input{min-height:44px}
 }
 
+.mailboxes a,.mail-rows a{text-decoration:none}
+.mailboxes a:hover,.mail-rows a:hover,.mailboxes a:focus-visible,.mail-rows a:focus-visible{text-decoration:underline}
+.mailboxes li>a{display:flex;justify-content:space-between;gap:4px;align-items:center;padding-inline:6px;border-inline-start:2px solid transparent}
+.mailboxes li>a[aria-current]{border-inline-start-color:var(--il-primary);background:var(--il-muted)}
+.mail-rows li{border-inline-start:3px solid transparent;padding:6px 8px}
+.mail-rows li:has([aria-current]){border-inline-start-color:var(--il-primary)}
+.mail-rows .thread-badges:empty{display:none}
+.row-signals,.quota-chips{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.row-signals .glyph{vertical-align:middle}
+.queue .decision:has(.decision-actions){padding-bottom:0}
+.agent-form .token-fields{border:0;padding:0;margin:0;min-inline-size:0}
+.token-id{color:var(--il-meta);font-size:.75rem}
+.activity time{color:var(--il-meta);font-size:.8125rem}
+.sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.muted,.message-header,.envelope-label,.queue-row-meta,.filter-selection{color:var(--il-meta);font-size:.8125rem}
+.message-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 8px}
+.envelope pre,.draft pre,.mail-messages pre{font:1rem/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
+.mail-layout h1{font-size:1.375rem}
+.reading-title p code,.review-meta.recipient code{font:inherit}
+.from-address{border:0;margin:4px 0;padding:0;min-inline-size:0}
+.from-address legend{font-size:.875rem}
+.from-address div{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:6px}
+.from-address :is(input,select),.compose-form input:not([type=hidden],[type=checkbox]){width:100%}
+.filter-controls{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:start;border-bottom:1px solid var(--il-line);margin-bottom:6px}
+.filter-panel{flex:1;min-width:0;border:0;padding:0}
+.filter-panel[open]{flex-basis:100%}
+.filter-panel summary{margin:0;align-content:center;width:fit-content}
+.filter-selection{flex-basis:100%;margin:0 0 6px;white-space:normal;overflow-wrap:anywhere}
+.clear-filters,.queue-jump{font-size:.875rem}
+@media(min-width:64.01rem){.review-heading .queue-jump{display:none}}
+@media(forced-colors:active){.mail-rows li:has([aria-current]),.mailboxes li>a[aria-current]{border-inline-start-color:Highlight}}
+.workspace-settings{min-width:0}
+.workspace-settings summary{margin:0;min-height:44px;align-content:center}
+.settings-links{display:flex;align-items:center;flex-wrap:wrap;gap:0 16px}
+@supports selector(details::details-content){
+  @media(min-width:768px){
+    .workspace-settings{margin-inline-start:auto}
+    .workspace-settings::details-content{content-visibility:visible}
+    .workspace-settings>summary{display:none}
+  }
+}
+.review-context,.review-message-actions{display:flex;align-items:center;flex-wrap:wrap;gap:0 12px}
+.review-context .review-meta{margin:0;font-size:.8125rem}
+.review-message-actions>:is(a,details){font-size:.8125rem}
+.review-message-actions summary{margin:0;align-content:center}
+.queue .envelope,.queue .draft{margin-block:8px;padding:8px}
+.queue #review .decision,.queue .reject-panel{margin-block-start:6px}
+.queue #review .decision{padding-block:4px}
+.queue .decision-actions{margin-block-start:4px}
+.queue .envelope pre,.queue .draft pre{margin-block-start:6px}
+.queue .review-heading h2{font-size:1.25rem}
+.queue-list a{padding-block:6px}
+.queue #review>details>summary{margin-top:4px}
+.stack:has(.agent-form)>*+*{margin-block-start:16px}
+main:has(.agent-form) h2{margin-block-end:6px}
+main:has(.agent-form) .scopes small{display:block}
+.agent-form button{margin-top:4px}
+.mail-shell h1+ .mail-empty,.mail-empty h2{margin-block-end:4px}
+.mail-reading .envelope{padding:8px}
+.mail-reading>.thread-badges{margin-block:4px}
+.mail-reading>section.mail-messages{margin-block:8px}
+.mail-reading .envelope-label{gap:2px 8px}
+.mail-reading .envelope pre{margin-block-start:6px}
+.mail-reading .reading-title p{color:var(--il-meta);font-size:.8125rem}
+.filter-selection{margin-block-end:2px}
+.mail-rows{margin-block:6px}
+.compose-form{margin-top:4px;padding-top:4px}
+@media(max-width:767px){
+  .workspace-settings[open]{display:contents}
+  .workspace-settings[open]::details-content{flex-basis:100%}
+  .settings-links{padding-inline-start:6px;border-inline-start:2px solid var(--il-line);gap:0 7px;font-size:.8125rem}
+  .review-heading{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
+  .review-heading .queue-jump{white-space:nowrap;font-size:.8125rem}
+  .queue .decision-actions{display:flex}
+  .queue .decision-actions>*{flex:1 1 auto;width:auto}
+  .queue{gap:12px}
+  .queue-list a{padding:4px 8px}
+  .queue-list h2{margin-block-end:4px}
+  .mail-rows li{padding-block:4px}
+  .mail-rows .stamp{margin-block:0}
+  .mail-empty{gap:10px}
+  .empty-art{width:4rem}
+  .agent-form h2{margin-block:0}
+  .agents-table:has(td[data-label=Agent]) tr{display:grid;grid-template-columns:minmax(0,1fr) auto;padding-block:4px}
+  .agents-table td:is([data-label=Agent],[data-label=Action]){display:block}
+  .agents-table td:is([data-label=Agent],[data-label=Action])::before{content:none}
+  .agents-table td[data-label=Scope]{grid-column:1/-1}
+  .agents-table td[data-label=Expiry]{grid-column:1;grid-row:3}
+  .agents-table td[data-label=Action]{grid-column:2;grid-row:1}
+  .agents-table td{padding:2px 8px}
+  main{padding-block:10px}
+  main h1{font-size:1.375rem}
+  .mail-layout h1{font-size:1.25rem}
+  .mail-back,.mail-back:focus{padding:6px 16px;min-height:40px;align-content:center;color:var(--il-meta);font-size:.875rem;text-decoration:none;border-bottom:1px solid var(--il-line)}
+  .mail-list:has(.compact-write a){position:relative}
+  .mail-list:has(.compact-write a)>h1{min-height:44px;align-content:center;margin:0;padding-inline-end:7rem}
+  .mail-list .compact-write{position:absolute;inset:0 0 auto auto}
+  .mail-list .filter-panel summary{padding-inline:2px}
+  .mail-list .clear-filters{padding-inline:4px}
+  .mail-reading>section.mail-messages{margin-block:8px}
+  .mail-reading .envelope,.mail-reading .draft{margin-block:8px;padding:8px}
+}
+@media(min-width:360px) and (max-width:767px){
+  .mail-shell:has(>.mail-back){display:grid;grid-template-columns:auto minmax(0,1fr);align-content:start}
+  .mail-shell:has(>.mail-back)>header{grid-area:1/1/2/3;width:100%}
+  .mail-shell:has(>.mail-back)>nav{grid-area:2/2/3/3;width:100%;padding-inline:6px;gap:0 8px;font-size:.875rem}
+  .mail-shell:has(>.mail-back)>main{grid-area:3/1/4/3;width:100%}
+  .mail-shell>.mail-back,.mail-shell>.mail-back:focus{grid-area:2/1/3/2;padding-inline:12px;align-self:stretch}
+}
 `;
 export {html};
+export function jsonStrings(value:string):string[] {
+  try {
+    const parsed:unknown=JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.filter((item):item is string=>typeof item==='string') : [];
+  } catch { return []; }
+}
+export const date=(seconds:number)=>new Date(seconds*1000).toISOString();
+export function time(seconds:number) {
+  const iso=date(seconds);
+  return html`<time datetime="${iso}">${iso.slice(0,16).replace('T',' ')} UTC</time>`;
+}
 export function displayWord(value:string) {
-  return value[0].toUpperCase()+value.slice(1).replaceAll('_',' ');
+  return value.charAt(0).toUpperCase()+value.slice(1).replaceAll('_',' ');
 }
 export const csrfField=(csrf:string)=>html`<input type="hidden" name="csrf" value="${csrf}">`;
 export async function page(title:string,content:HtmlEscapedString|Promise<HtmlEscapedString>,csrf:string,member?:Member,magic=true,status=200,options:{area?:string;back?:string;heading?:string;session?:boolean;mail?:boolean;billing?:string;review?:number}={}) {
@@ -253,9 +373,11 @@ export async function page(title:string,content:HtmlEscapedString|Promise<HtmlEs
   ${magic && (member || options.session) ? html`<details class="session"><summary>Session</summary><form action="/auth/logout" method="post">${csrfField(csrf)}<button>Sign out</button>
     <button name="all" value="yes">Sign out all devices</button></form></details>` : ""}
   </header>${member ? html`<nav aria-label="Workspace">${navLink('threads','Mail','inbox')}${navLink('queue','Review'+(options.review===undefined ? '' : ' ('+options.review+')'),'review')}
-  <div class="workspace-settings"><span>${glyph('settings')} Settings</span>
+  <details class="workspace-settings" ${
+    ['domains','agents','webhooks','usage'].includes(options.area ?? '') ? html`open` : ''}>
+  <summary>${glyph('settings')} Settings</summary><div class="settings-links">
   ${member.role==='owner' ? html`${navLink('domains','Domains')}${navLink('agents','API keys')}${navLink('webhooks','Webhooks')}` : ''}
-  ${navLink('usage','Usage')}${options.billing ? html`<a href="${options.billing}">Billing</a>` : ''}</div></nav>` : ''}
+  ${navLink('usage','Usage')}${options.billing ? html`<a href="${options.billing}">Billing</a>` : ''}</div></details></nav>` : ''}
   <main id="main" tabindex="-1" class="${status>=400 && !options.mail?"problem":""}">
   ${options.mail ? '' : html`<h1>${options.heading ?? title}</h1>`}${content}</main></body></html>`),{status,headers:{'Content-Type':'text/html; charset=utf-8'}});
 }
@@ -263,10 +385,10 @@ export function redirect(path:string) {
   return new Response(null,{status:303,headers:{Location:path}});
 }
 
-export function envelope(body:string,details?:HtmlEscapedString|Promise<HtmlEscapedString>,messageLink?:string) {
+export function envelope(body:string,details?:HtmlEscapedString|Promise<HtmlEscapedString>,metadata?:HtmlEscapedString|Promise<HtmlEscapedString>) {
   return html`<section class="envelope" aria-label="External email, untrusted">
     <div class="envelope-label"><span class="tab">External email · Untrusted</span>
-    ${messageLink ? html`<a href="${messageLink}">Latest inbound</a>` : ''}</div><pre>${body}</pre>${details ?? ''}</section>`;
+    ${metadata ?? ''}</div><pre>${body}</pre>${details ?? ''}</section>`;
 }
 
 export function problem(status:number,title:string,copy:string,path='/',link='Go to start',csrf='',member?:Member,magic=true,code?:string,session=false) {
