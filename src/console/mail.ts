@@ -203,10 +203,10 @@ function badges(row:Signals,list=false) {
     ...flags.filter(flag=>!list || flag==='pending').map(flag=>html`<span class="stamp signal ${flag==='pending' ? 'attention' : 'neutral'}">${glyph(signalIcon[flag])} ${attributes[flag]}</span>`),
     ...(state && (!list || ['claimed','needs_approval'].includes(row.state)) ? [html`<span class="stamp neutral">${state}</span>`] : []),
     ...labels.map(label=>html`<span class="stamp topic">${topics[label]}</span>`),
-    ...tags.map(tag=>html`<span class="stamp neutral">${tag}</span>`),
+    ...(list ? tags : tags.slice(0,20)).map(tag=>html`<span class="stamp neutral">${tag}</span>`),
   ];
-  const limit=list ? 2 : 26;
-  return html`${items.slice(0,limit)}${items.length>limit ? html`<span class="stamp neutral">+${items.length-limit}<span class="sr-only"> more labels</span></span>` : ''}`;
+  if (!list) return html`${items}${tags.length>20 ? html`<span class="stamp neutral">+${tags.length-20} tags</span>` : ''}`;
+  return html`${items.slice(0,2)}${items.length>2 ? html`<span class="stamp neutral">+${items.length-2}<span class="sr-only"> more labels</span></span>` : ''}`;
 }
 function composer(env:Env,base:string,csrf:string,params:URLSearchParams,names:string[],form?:SendForm) {
   const address=mailbox(params.get('mailbox') ?? '')?.split('@');

@@ -253,13 +253,13 @@ dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px}dt{color:var(
 .sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .muted,.message-header,.envelope-label,.queue-row-meta,.filter-selection{color:var(--il-meta);font-size:.8125rem}
 .message-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 8px}
-.envelope pre,.draft pre,.mail-messages pre{font:1rem/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
+.envelope>pre,.draft>pre{font:1rem/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
 .mail-layout h1{font-size:1.375rem}
 .reading-title p code,.review-meta.recipient code{font:inherit}
 .from-address{border:0;margin:4px 0;padding:0;min-inline-size:0}
 .from-address legend{font-size:.875rem}
 .from-address div{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:6px}
-.from-address :is(input,select),.compose-form input:not([type=hidden],[type=checkbox]){width:100%}
+.from-address :is(input,select),.decision :is(input:not([type=hidden],[type=checkbox]),select){width:100%}
 .filter-controls{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:start;border-bottom:1px solid var(--il-line);margin-bottom:6px}
 .filter-panel{flex:1;min-width:0;border:0;padding:0}
 .filter-panel[open]{flex-basis:100%}
