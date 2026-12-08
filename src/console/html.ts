@@ -81,7 +81,9 @@ pre,code,.tab{font:.875rem/1.45 ui-monospace,"SF Mono",Menlo,Consolas,"Liberatio
 .stamp{display:inline-block;padding:2px 6px;border-radius:4px;margin-block:2px;font-size:12px;line-height:16px}
 .stamp code{font-size:12px;line-height:16px}.neutral{color:var(--il-meta);background:var(--il-muted)}.risk{color:var(--il-risk);background:var(--il-risk-bg)}.attention{color:var(--il-warning);background:var(--il-warning-bg)}
 .filter-panel{border-block-end:1px solid var(--il-line);padding-block-end:8px}
-.filter-panel summary{font-weight:650}
+.filter-panel summary{font-weight:650;cursor:pointer}
+.filter-selection{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  color:var(--il-meta);font-size:.8125rem;font-weight:400;margin-inline-start:1.1em}
 .filters{display:grid;grid-template-columns:repeat(5,minmax(0,1fr)) auto;gap:8px 12px;align-items:end;margin:8px 0}
 .filter-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .filters label{margin:0}.filters input{width:100%;min-width:0}

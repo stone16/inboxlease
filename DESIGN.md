@@ -69,7 +69,7 @@ Maintain the native TypeScript SSR and CSS in [src/console](src/console). Keep c
 | Surface | Reading and recovery order |
 | --- | --- |
 | Sign-in and workspaces | Show the sign-in method and the next action. Keep Magic Link confirmation bound to the browser that requested it. Render only the caller’s workspace memberships and keep session controls reachable. |
-| Threads | Filters, full-width results, full-width audit. Collapse inactive filters on narrow screens. Expand active filters and offer Clear filters. Distinguish an empty workspace from a search with no matches. |
+| Threads | Keep results near the top. Summarize active filters in a closed disclosure with a Clear filters link. Expand the disclosure to edit selections. Distinguish an empty workspace from a search with no matches. |
 | Thread and message | Back link, subject and status, read-only follow-up, message/send activity, audit, then thread management. Keep external content escaped and downloads subject to raw-mail access checks. |
 | Review | Keep the selected review before the queue list and preserve both anchors. Show inbound content and the draft before the decision. Use independent approval and rejection forms. Edit submits approval of the edited draft. Keep confirmed sent, retry after verifying no send occurred, and void as independent outcomes. |
 | Agent access and domains | Show one-time credentials first, then limits and token issuance, MCP configuration, issued tokens and webhooks. Keep exact scopes visible, including unresolved domain IDs. Report actual domain status and DNS requirements. |

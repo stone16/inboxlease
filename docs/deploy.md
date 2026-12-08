@@ -37,6 +37,8 @@ Magic Link login is invitation-only by default. Set `OPEN_SIGNUP` to the literal
 
 Apply Core migrations 0004 and 0005 before deploying the version that lets users edit categories. Migration 0004 adds the category column and index. Migration 0005 backfills the category before users can make manual overrides.
 
+For the Mail topic and status filters, apply Core migration 0006 after 0005 and before deploying the updated Worker. It creates the outbound thread lookup index and can run while the previous Worker is still serving requests. A hosted deployment applies it through the Core database binding, with the Cloud billing migrations kept in their separate ledger.
+
 If the backfill exceeds the database's statement timeout, finish it before deploying. Use the same UPDATE from 0005 with an added rowid range predicate, for example `threads.rowid > 0 AND threads.rowid <= 5000`. Advance the bounds until they cover `max(threads.rowid)` and record 0005 in the database's Core migration ledger only after all windows succeed. Check the aggregate categories before deployment.
 
 Set `SUPPORT_EMAIL` for the domain activation empty state. A hosted integration can set `BILLING_PATH` to a same-origin path such as `/billing`.

@@ -478,7 +478,8 @@ it('keeps filter recovery and the current thread context in the console',async()
     const response=await browser.hit(list+'?q='+query);
     expect(response.status).toBe(200);
     const content=await response.text();
-    expect(content).toMatch(/<details class="filter-panel"[^>]*\bopen\b/);
+    expect(content).not.toMatch(/<details class="filter-panel"[^>]*\bopen\b/);
+    expect(content).toContain('class="filter-selection">Search: '+query+'</span>');
     expect(content).toContain(`href="${list}">Clear filters</a>`);
     expect(content.includes('>Quote 42</a>')).toBe(matched);
     expect(content.includes('No threads match these filters.')).toBe(!matched);
@@ -934,4 +935,55 @@ it('combines topic and signal filters on stored rows and keeps manual correction
   expect(await listing('?topic=support')).toContain('No threads match');
   expect(await listing('?topic=newsletter')).toContain('Reinvoiced and account-supporting notes</a>');
   expect(await db.prepare("SELECT category FROM threads WHERE tenant_id='ten_a' AND id='thr_a'").first('category')).toBe('updates');
+});
+
+it('looks up status within each tenant thread for the default and outbound-filtered Mail lists',async()=>{
+  await db.batch([
+    db.prepare("UPDATE threads SET updated_at=10 WHERE tenant_id='ten_a' AND id='thr_a'"),
+    db.prepare("UPDATE threads SET subject='Foreign delivery',updated_at=30 WHERE tenant_id='ten_b' AND id='thr_b'"),
+    db.prepare(`INSERT INTO threads(id,tenant_id,domain_id,our_addr,counterparty,subject,state,updated_at,created_at)
+      VALUES ('thr_wait','ten_a',?,'sales@shop-a.example','buyer@customer.example','Held approval','needs_approval',20,0)`).bind(domA),
+  ]);
+  const outbound=(id:string,tenant:string,domain:string,thread:string,status:string)=>db.prepare(`INSERT INTO outbound
+    (id,tenant_id,domain_id,thread_id,created_by,idempotency_key,request_sha256,status,from_addr,to_addr,subject,body_text,based_on_version,created_at,updated_at)
+    VALUES (?1,?2,?3,?4,'human:test',?1,'synthetic',?5,'from@shop-a.example','buyer@customer.example','Subject','Body',0,1,1)`)
+    .bind(id,tenant,domain,thread,status);
+  await db.batch([
+    outbound('out_a','ten_a',domA,'thr_a','sent'),
+    outbound('out_wait','ten_a',domA,'thr_wait','held'),
+    outbound('out_b','ten_b',domB,'thr_b','sent'),
+  ]);
+
+  let listQuery='';
+  const traced=new Proxy(db,{get(target,property){
+    if (property==='prepare') return (sql:string)=>{
+      if (sql.includes(' AS attribute_list') && sql.includes('ORDER BY t.updated_at DESC')) listQuery=sql;
+      return target.prepare(sql);
+    };
+    const value=Reflect.get(target,property,target);
+    return typeof value==='function' ? value.bind(target) : value;
+  }});
+  const browser=new Browser({...base,DB:traced});
+  await browser.login();
+  const list='/t/shop-a/console/threads';
+  for (const [flag,subjects] of [
+    [null,['Held approval','Quote 42']],
+    ['replied',['Quote 42']],
+    ['pending',['Held approval']],
+  ] as const) {
+    const screen=await (await browser.hit(list+(flag ? '?flag='+flag : ''))).text();
+    expect([...screen.matchAll(/<a href="[^"]+\/threads\/thr_[^"]*"[^>]*>([^<]+)<\/a>/g)].map(match=>match[1]))
+      .toEqual(subjects);
+    expect(screen).not.toContain('Foreign delivery');
+    const {results}=await db.prepare('EXPLAIN QUERY PLAN '+listQuery)
+      .bind('ten_a',...Array(9).fill(null),flag).all<{detail:string}>();
+    const outboundLookups=results.filter(row=>/\b(?:SEARCH|SCAN) o\b/.test(row.detail));
+    expect(outboundLookups.length).toBeGreaterThanOrEqual(2);
+    for (const {detail} of outboundLookups) {
+      expect(detail).toMatch(/INDEX outbound_thread \(tenant_id=\? AND thread_id=\? AND status=\?\)/);
+    }
+  }
+  expect((await db.prepare("SELECT id,status FROM outbound ORDER BY id").all()).results).toEqual([
+    {id:'out_a',status:'sent'},{id:'out_b',status:'sent'},{id:'out_wait',status:'held'},
+  ]);
 });

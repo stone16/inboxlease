@@ -10,6 +10,8 @@ import { csrfField,displayWord,html,envelope } from './html';
 export type SendForm = {key:string;body:string;fromLocal?:string;domain?:string;to?:string;subject?:string;error?:ToolError};
 const keys=['mailbox','category','tag','state','q','domain','agent','after','topic','flag'];
 const states=['triaged','claimed','needs_approval','waiting_reply','resolved','ignored'];
+const filterLabels:Record<string,string>={mailbox:'Mailbox',category:'Category',tag:'Tag',state:'State',q:'Search',
+  domain:'Domain',agent:'Agent',after:'After',topic:'Topic',flag:'Message signal'};
 const categories=['primary','updates'];
 const identityProjection=`COALESCE((SELECT NULLIF(m.from_addr,'') FROM messages m WHERE m.tenant_id=t.tenant_id AND m.thread_id=t.id
         ORDER BY m.received_at DESC,m.id DESC LIMIT 1),t.counterparty) AS identity`;
@@ -111,6 +113,12 @@ export async function mail(env:Env,member:Member,base:string,url:URL,csrf:string
     return selected && !items.includes(selected) ? [...items,selected] : items;
   };
   const filtered=params.size>0;
+  const summary=[...params].map(([name,value])=>{
+    const choices:Record<string,string>|null=name==='topic' ? topics : name==='flag' ? attributes : null;
+    const label=choices && Object.hasOwn(choices,value) ? choices[value] :
+      name==='state' ? stateWord(value) : name==='category' ? displayWord(value) : undefined;
+    return filterLabels[name]+': '+(label ?? value);
+  }).join(' · ');
   const read=threadId ? await reader(env,member,base,csrf,params,threadId,form) :
     selection ? composer(env,base,csrf,params,domains.results.map(domain=>domain.name),form) : html`<p>Select a thread</p>`;
   if (!read) return null;
@@ -135,7 +143,8 @@ export async function mail(env:Env,member:Member,base:string,url:URL,csrf:string
     <section class="mail-list" aria-label="Thread list">${selection ? html`<h2>Mail</h2>` : html`<h1>Mail</h1>`}
       <div class="compact-write">${write}</div>
       ${domains.results.length ? '' : inactiveDomains(env,base,owner)}
-      <details class="filter-panel" ${filtered ? html`open` : ''}><summary>Filters</summary>
+      <details class="filter-panel"><summary>Filters${filtered ? html`
+        <span class="filter-selection">${summary}</span>` : ''}</summary>
       <form class="filters mail-filters" method="get" action="${list}">
         <label>Mailbox <select name="mailbox"><option value="">All mail</option>${options(withSelection(addressNames,'mailbox'),params.get('mailbox'))}</select></label>
         <label>Category <select name="category"><option value="">All categories</option>${options(categories,params.get('category'),true)}</select></label>
