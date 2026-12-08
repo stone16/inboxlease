@@ -115,7 +115,7 @@ export async function mail(env:Env,member:Member,base:string,url:URL,csrf:string
     selection ? composer(env,base,csrf,params,domains.results.map(domain=>domain.name),form) : html`<p>Select a thread</p>`;
   if (!read) return null;
   return html`<div class="mail-layout ${selection ? 'mail-detail' : ''}">
-    <aside class="mailboxes" aria-label="Mailboxes"><details><summary>Mailboxes and categories</summary>
+    <aside class="mailboxes" aria-label="Mailboxes" tabindex="0"><details><summary>Mailboxes and categories</summary>
       ${write}<ul><li><a href="${filterLink('mailbox')}" ${current('mailbox',null)}>${glyph('inbox')} All mail</a></li></ul>
       ${domains.results.map(domain=>{
         const group=addresses.results.filter(address=>address.name===domain.name);
@@ -140,7 +140,7 @@ export async function mail(env:Env,member:Member,base:string,url:URL,csrf:string
         <label>Mailbox <select name="mailbox"><option value="">All mail</option>${options(withSelection(addressNames,'mailbox'),params.get('mailbox'))}</select></label>
         <label>Category <select name="category"><option value="">All categories</option>${options(categories,params.get('category'),true)}</select></label>
         <label>Tag <select name="tag"><option value="">All tags</option>${options(withSelection(tagNames,'tag'),params.get('tag'))}</select></label>
-        <label>State <select name="state"><option value="">All states</option>${options(states,params.get('state'),true)}</select></label>
+        <label>State <select name="state"><option value="">All states</option>${signalOptions(Object.fromEntries(states.map(state=>[state,stateWord(state)])),params.get('state'))}</select></label>
         <label>Topic <select name="topic"><option value="">All topics</option>${signalOptions(topics,params.get('topic'))}</select></label>
         <label>Message signal <select name="flag"><option value="">Any signal</option>${signalOptions(attributes,params.get('flag'))}</select></label>
         <label>Search terms <input name="q" maxlength="100" value="${params.get('q') ?? ''}"></label>
@@ -151,7 +151,7 @@ export async function mail(env:Env,member:Member,base:string,url:URL,csrf:string
         ${monogram(item.identity)}<div class="mail-row-body">
           <div class="mail-row-meta"><span>${item.identity}</span><time datetime="${date(item.updated_at)}">${relativeTime(item.updated_at)}</time></div>
           <a href="${list}/${item.id}${query(params)}" ${threadId===item.id ? html`aria-current="page"` : ''}>${item.subject || 'No subject'}</a>
-          <div class="thread-badges">${badges(item)}</div></div></li>`)}</ul>` :
+          <div class="thread-badges">${badges(item,3)}</div></div></li>`)}</ul>` :
         filtered ? html`<p class="empty">No threads match these filters.</p>` : domains.results.length ?
           html`<div class="empty mail-empty">${emptyArt('inbox')}<div><strong>No threads yet.</strong>
             <p>Incoming mail will appear here.</p></div></div>` : ''}
@@ -171,15 +171,17 @@ type Signals={state:string;tainted:number;tags:string;topic_list:string;attribut
 const signalIcon={attached:'clip',replied:'reply',pending:'review'} as const;
 const signalOptions=(values:Record<string,string>,selected:string|null)=>Object.entries(values)
   .map(([key,label])=>html`<option value="${key}" ${selected===key ? html`selected` : ''}>${label}</option>`);
-function badges(row:Signals) {
+const stateWord=(state:string)=>state==='needs_approval' ? 'Needs review' : displayWord(state);
+function badges(row:Signals,tagLimit=20) {
   const flags=(JSON.parse(row.attribute_list) as (keyof typeof attributes|null)[]).filter(flag=>flag!==null);
   const labels=(JSON.parse(row.topic_list) as (keyof typeof topics|null)[]).filter(label=>label!==null);
-  return html`${row.state==='needs_approval' && flags.includes('pending') ? '' : html`<span class="stamp neutral">${displayWord(row.state)}</span>`}
+  const tags=(JSON.parse(row.tags) as string[]).filter(tag=>!tag.startsWith('topic:') && !tag.startsWith('hide-topic:'));
+  return html`${row.state==='needs_approval' && flags.includes('pending') ? '' : html`<span class="stamp neutral">${stateWord(row.state)}</span>`}
     ${row.tainted ? html`<span class="stamp risk">Tainted</span>` : ''}
     ${flags.map(flag=>html`<span class="stamp signal ${flag==='pending' ? 'attention' : 'neutral'}">${glyph(signalIcon[flag])} ${attributes[flag]}</span>`)}
     ${labels.map(label=>html`<span class="stamp topic">${topics[label]}</span>`)}
-    ${(JSON.parse(row.tags) as string[]).filter(tag=>!tag.startsWith('topic:') && !tag.startsWith('hide-topic:'))
-      .map(tag=>html`<span class="stamp neutral">${tag}</span>`)}`;
+    ${tags.slice(0,tagLimit).map(tag=>html`<span class="stamp neutral">${tag}</span>`)}
+    ${tags.length>tagLimit ? html`<span class="stamp neutral">+${tags.length-tagLimit} tags</span>` : ''}`;
 }
 function composer(env:Env,base:string,csrf:string,params:URLSearchParams,names:string[],form?:SendForm) {
   const address=mailbox(params.get('mailbox') ?? '')?.split('@');

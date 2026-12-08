@@ -13,7 +13,10 @@ export const otpPlaceholder='[OTP available through get_otp]';
 
 export function attachmentCards(entities:MailEntities,link:string,previewAllowed:boolean) {
   const attachments=entities.attachments;
-  const count=entities.counters?.remote_images_removed ?? entities.counters?.images_removed ?? 0;
+  const remote=entities.counters?.remote_images_removed;
+  const removed=entities.counters?.images_removed ?? 0;
+  const note=remote===undefined ? removed>0 && (removed===1 ? '1 image removed from message HTML' : removed+' images removed from message HTML') :
+    remote>0 && (remote===1 ? '1 remote image blocked' : remote+' remote images blocked');
   return html`${attachments?.length ? html`<div class="attachment-group"><h3>Attachments</h3><ul class="attachment-grid">
     ${attachments.map((file,index)=>{
       const image=file.content_type.startsWith('image/');
@@ -29,5 +32,5 @@ export function attachmentCards(entities:MailEntities,link:string,previewAllowed
           <p><a href="${link}/raw">Open original email</a></p></details>` : html`<small>Preview unavailable · kept in original email only when retained</small>`}
       </li>`;
     })}</ul></div>` : ''}
-    ${count ? html`<p class="blocked-images">${glyph('image')} ${count} remote ${count===1?'image':'images'} blocked</p>` : ''}`;
+    ${note ? html`<p class="blocked-images">${glyph('image')} ${note}</p>` : ''}`;
 }
