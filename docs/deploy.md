@@ -45,7 +45,7 @@ Set `SUPPORT_EMAIL` for the domain activation empty state. A hosted integration 
 
 ### Security settings
 
-Apply Core migration `0007_security_limits.sql` through the Core D1 migration ledger before deploying this version. It preserves existing login tokens and outbound receipts. Existing outbound rows use their last update time if no send attempt time was recorded.
+Apply Core migration `0007_security_limits.sql` through the Core D1 migration ledger before deploying this version. It preserves existing login tokens and outbound receipts. For daily send capacity, rows without a recorded attempt time are counted by their last update time.
 
 | Variable | Configuration |
 | --- | --- |
@@ -56,4 +56,4 @@ Apply Core migration `0007_security_limits.sql` through the Core D1 migration le
 | `INBOUND_BURST_TENANTS` | Optional comma-separated internal tenant IDs. Listed tenants use Scale's 10-minute limits (500 messages and 1 GiB per domain, 5,000 messages and 4 GiB per tenant). Monthly limits continue to apply. |
 | `WEBHOOK_DENY_HOSTS` | Optional comma-separated hostnames without schemes or ports, for example `protected.example`. Applies to exact hostnames and their subdomains, including existing endpoints at delivery time. Export the same setting with the admin webhook command. |
 
-Cloudflare generates the outbound Message-ID and returns a provider message ID when it accepts a send. For Unknown items, check the provider activity using the sender, recipient, subject and attempt time if the receipt is unavailable. On older mail, the queue ID may also be available in a custom header. Keep an item Unknown while delivery is uncertain.
+Cloudflare generates the outbound Message-ID and returns a provider message ID when it accepts a send. If the receipt is unavailable for an Unknown item, check provider activity using the sender, recipient and subject, along with the attempt time when recorded. The queue shows “Attempt time unavailable” when the original time is missing. On older mail, the queue ID may also be available in a custom header. Keep an item Unknown while delivery is uncertain.

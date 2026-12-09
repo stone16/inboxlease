@@ -196,9 +196,9 @@ it('approves, edits, rejects and reconciles unknown sends through the queue',asy
     const out=id('out');
     await db.prepare("UPDATE threads SET state='needs_approval' WHERE tenant_id='ten_a' AND id='thr_a'").run();
     await db.prepare(`INSERT INTO outbound(id,tenant_id,domain_id,thread_id,created_by,idempotency_key,request_sha256,status,
-      from_addr,to_addr,subject,body_text,based_on_version,policy_reasons,created_at,updated_at)
-      VALUES (?1,'ten_a',?2,'thr_a','worker',?1,'hash',?3,'sales@shop-a.example','buyer@customer.example','Re: Quote','Original',0,'["TAINTED"]',0,0)`)
-      .bind(out,domA,status).run();
+      from_addr,to_addr,subject,body_text,based_on_version,policy_reasons,created_at,updated_at,sending_started_at)
+      VALUES (?1,'ten_a',?2,'thr_a','worker',?1,'hash',?3,'sales@shop-a.example','buyer@customer.example','Re: Quote','Original',0,'["TAINTED"]',0,120,?4)`)
+      .bind(out,domA,status,decision==='retry' ? 60 : null).run();
     if (decision==='edit') await db.prepare("UPDATE outbound SET policy_reasons=? WHERE tenant_id='ten_a' AND id=?")
       .bind(JSON.stringify(["TAINTED","NEW_INBOUND"]),out).run();
     const html=await (await browser.hit('/console/queue?open='+out)).text();
@@ -212,7 +212,13 @@ it('approves, edits, rejects and reconciles unknown sends through the queue',asy
     expect(html).toContain('TAINTED');
     if (status==='unknown') {
       expect(html).toContain('<dt>Draft created (UTC)</dt>');
-      expect(html).toContain('<dt>Send attempt (UTC)</dt>');
+      if (decision==='retry') {
+        expect(html).toContain('<dt>Send attempt (UTC)</dt><dd><time datetime="1970-01-01T00:01:00.000Z">');
+      } else {
+        expect(html.includes('<dt>Send attempt (UTC)</dt>')).toBe(false);
+        expect(html).toContain('Attempt time unavailable');
+      }
+      expect(html.includes('1970-01-01T00:02:00.000Z')).toBe(false);
       expect(html).toContain('Keep Unknown when the result is ambiguous.');
       expect(html).not.toContain('Match UTC time');
     }
