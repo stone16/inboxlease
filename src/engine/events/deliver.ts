@@ -31,7 +31,7 @@ export async function deliverDue(env: Env,tenantId?: string) {
     let error: string | null = 'WEBHOOK_DISABLED';
     if (destination) {
       try {
-        const url = webhookUrl(destination,[env.API_HOST,env.APP_HOST]);
+        const url = webhookUrl(destination,[env.API_HOST,env.APP_HOST],env.WEBHOOK_DENY_HOSTS);
         const secret = await hmac(encoder.encode(env.WEBHOOK_MASTER_KEY),row.webhook_id);
         const signature = await hmac(secret,row.id+'.'+row.stamp+'.'+row.payload);
         const response = await fetch(url,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(10_000),body:row.payload,

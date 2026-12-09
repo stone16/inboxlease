@@ -1,6 +1,7 @@
 import { accessEmail,authMode,members,sessionIdentity } from '../auth/identity';
 import { consumeLink,inspectLink,logout,requestLink } from '../auth/magic';
 import { checkedForm,cookie,csrfCookie,loginCookie,randomToken,setCookie,tokenPattern } from '../auth/security';
+import { turnstileAction,turnstileOrigin,verifyLoginChallenge } from '../auth/turnstile';
 import { decideOutbound,humanCompose,humanReply,labelThread,manageThread } from '../core/state';
 import { dispatchOne } from '../engine/outbound/dispatch';
 import { ToolError,type Env } from '../shared/tenancy';
@@ -34,7 +35,12 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
     return response;
   };
   if (path==='/auth/login') {
+    const challenge=env.TURNSTILE_SITE_KEY!==undefined || env.TURNSTILE_SECRET_KEY!==undefined;
+    if (challenge && (!env.TURNSTILE_SITE_KEY?.trim() || !env.TURNSTILE_SECRET_KEY?.trim())) return unavailable();
     if (form) {
+      if (challenge && !await verifyLoginChallenge(env,form)) {
+        return problem(403,'Forbidden','Verification failed. Reload the page and try again.','/auth/login','Back to sign in');
+      }
       const prior=cookie(request,loginCookie);
       const binding=prior && tokenPattern.test(prior) ? prior : randomToken();
       await requestLink(env,ctx,form.get('email') ?? '',request.headers.get('CF-Connecting-IP') ?? '',binding);
@@ -43,7 +49,10 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
       return response;
     }
     return show(page('Sign in',html`<p>One-time link, valid 15 minutes in this browser.</p><form class="auth-form" action="/auth/login" method="post">${csrfField(csrf)}
-      <label>Email address <input name="email" type="email" required maxlength="254" autocomplete="email"></label><button class="primary">Send sign-in link</button></form>`,csrf));
+      <label>Email address <input name="email" type="email" required maxlength="254" autocomplete="email"></label>
+      ${challenge ? html`<div class="cf-turnstile" data-sitekey="${env.TURNSTILE_SITE_KEY}" data-action="${turnstileAction}"></div>` : ''}
+      <button class="primary">Send sign-in link</button></form>
+      ${challenge ? html`<script src="${turnstileOrigin}/turnstile/v0/api.js" async defer></script>` : ''}`,csrf));
   }
   if (path==='/auth/verify') {
     const binding=cookie(request,loginCookie) ?? '';

@@ -52,7 +52,7 @@ export async function inbound(message: Pick<ForwardableEmailMessage,'to'|'from'|
   }
   const db = env.DB;
   const tenant = domain.tenant_id;
-  if (!await checkInbound(db,tenant,domain.id,message.rawSize)) {
+  if (!await checkInbound(db,tenant,domain.id,message.rawSize,env.INBOUND_BURST_TENANTS)) {
     message.setReject('mailbox quota exceeded');
     return;
   }

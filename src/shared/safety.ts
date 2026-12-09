@@ -27,20 +27,41 @@ export function mailbox(value: string) {
     ? address : null;
 }
 
-export function webhookUrl(input: string, gatewayHosts: readonly string[]) {
+export function webhookUrl(input: string, gatewayHosts: readonly string[], deniedHosts?: string) {
   const url = new URL(input);
   const host = url.hostname.toLowerCase().replace(/\.+$/, '');
   if (url.protocol !== 'https:' || url.port || url.username || url.password || url.hash ||
       !host.includes('.') || host.includes(':') || /^[\d.]+$/.test(host) ||
       /\.(local|internal|localhost)$/.test(host) ||
-      gatewayHosts.some(gateway => gateway.toLowerCase().replace(/\.+$/, '') === host)) {
+      gatewayHosts.some(gateway => gateway.toLowerCase().replace(/\.+$/, "") === host) ||
+      deniedHosts?.split(",").some(entry => {
+        const value = entry.trim();
+        if (!value) return false;
+        if (/[\s/:@?#%\\]/.test(value)) return true;
+        const denied = URL.parse("https://" + value)?.hostname.replace(/\.+$/, "");
+        return !denied || !/^(?:[a-z0-9-]+\.)+[a-z0-9-]+$/.test(denied) ||
+          host === denied || host.endsWith("." + denied);
+      })) {
     throw new Error('INVALID_WEBHOOK_URL');
   }
   return url;
 }
 
-export function leadAdminUrl(value: string) {
-  return /^https:\/\/stometa\.dev\/admin\/leads(?:\?lead=(?:[\w.!~*'()-]|%[0-9a-fA-F]{2})+)?$/.test(value) ? value : null;
+// Restrict paths to literal segments so intermediaries cannot decode or normalize them differently.
+function parseLeadUrl(value: string) {
+  const match = /^https:\/\/([^/?#@%\\\s]+)(\/[\w.~/-]*)?(?:\?lead=(?:[\w.!~*'()-]|%[0-9a-fA-F]{2})+)?$/.exec(value);
+  if (!match || /[\s\x00-\x1f\x7f]/.test(value) || match[1].endsWith(':') ||
+      match[2]?.includes('//') || match[2]?.split('/').some(segment => segment === '.' || segment === '..')) return null;
+  return URL.parse(value);
+}
+
+export function leadAdminUrl(value: string, configuredPrefix?: string) {
+  if (!configuredPrefix || configuredPrefix.includes("?")) return null;
+  const prefix = parseLeadUrl(configuredPrefix);
+  const url = parseLeadUrl(value);
+  if (!prefix || !url || prefix.origin !== url.origin) return null;
+  const path = prefix.pathname.replace(/\/$/, "");
+  return url.pathname === path || url.pathname.startsWith(path + "/") ? value : null;
 }
 
 export function externalBody(value: string) {

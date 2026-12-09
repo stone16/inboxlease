@@ -40,7 +40,7 @@ const unknownStatus=html`<span class="stamp risk">Unknown send</span>`;
 export async function queue(env:Env,m:Member,url:URL,csrf:string) {
   const tenant=m.tenant_id;
   const rows=await env.DB.prepare(`SELECT o.id,o.thread_id,o.status,o.version,o.subject,o.body_text,o.original_body,o.to_addr,o.policy_reasons,
-      o.created_by,o.created_at,d.name,
+      o.created_by,o.created_at,o.updated_at,o.sending_started_at,o.provider_message_id,o.from_addr,d.name,
       EXISTS(SELECT 1 FROM json_each(o.policy_reasons) WHERE value IN ('TAINTED','FIRST_CONTACT','CODE_LIKE')) risk
     FROM outbound o JOIN domains d ON d.tenant_id=o.tenant_id AND d.id=o.domain_id
     WHERE o.tenant_id=? AND o.status IN ('held','unknown')
@@ -69,7 +69,10 @@ export async function queue(env:Env,m:Member,url:URL,csrf:string) {
     const original=html`<details class="original"><summary>View original agent draft</summary><pre>${selected.original_body ?? selected.body_text}</pre></details>`;
     const deliveryMeta=html`<dl class="review-meta">
       <div><dt>Draft created (UTC)</dt><dd>${time(Number(selected.created_at))}</dd></div>
-      <div><dt>X-Gateway-Ref</dt><dd><code>${selected.id}</code></dd></div></dl>`;
+      ${unknown ? html`<div><dt>Send attempt (UTC)</dt><dd>${time(Number(selected.sending_started_at ?? selected.updated_at))}</dd></div>
+      <div><dt>Sender</dt><dd><code>${selected.from_addr}</code></dd></div>` : ''}
+      ${selected.provider_message_id ? html`<div><dt>Provider message ID</dt><dd><code>${selected.provider_message_id}</code></dd></div>` : ''}
+      <div><dt>Queue ID</dt><dd><code>${selected.id}</code></dd></div></dl>`;
     review=html`<section id="review" tabindex="-1"><div class="review-heading"><h2>${selected.subject}</h2>
       <a class="queue-jump" href="#queue-list">Queue list (${rows.results.length})</a></div>
       <div class="review-context">
@@ -81,7 +84,7 @@ export async function queue(env:Env,m:Member,url:URL,csrf:string) {
         <a href="${'/t/'+m.slug+'/console/messages/'+recent.id}">Latest inbound</a>
         <details><summary>Authentication and flags</summary><pre>${recent.entities}</pre></details></div>`) : ''}
       ${edit ? '' : html`${draft}${hasOriginal ? original : ''}`}
-      ${unknown ? html`<p>Match X-Gateway-Ref (if available), recipient and subject in the Cloudflare Activity log. Keep Unknown when the result is ambiguous.</p>
+      ${unknown ? html`<p>Match the provider message ID if available. Otherwise check the sender, recipient, subject and attempt time in the Cloudflare Activity log. For older attempts, the queue ID may appear in a custom header on the delivered message. Keep Unknown when the result is ambiguous.</p>
         <form class="decision" method="post" action="${action}">${fields}${optionalNote}
           <button name="decision" value="confirm_sent" accesskey="s">Confirmed sent</button></form>
         <form class="decision" method="post" action="${action}">${fields}

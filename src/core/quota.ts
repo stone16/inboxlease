@@ -21,7 +21,7 @@ export class InboundThrottled extends Error {
   }
 }
 
-export async function checkInbound(db: D1Database, tenantId: string, domainId: string, size: number) {
+export async function checkInbound(db: D1Database, tenantId: string, domainId: string, size: number, elevatedTenants?: string) {
   const limits = await tenantLimits(db, tenantId);
   const stats = await db.prepare(`SELECT
     (SELECT count(*) FROM messages WHERE tenant_id=?1 AND domain_id=?2 AND received_at>unixepoch()-600) AS dn,
@@ -33,7 +33,7 @@ export async function checkInbound(db: D1Database, tenantId: string, domainId: s
     .bind(tenantId, domainId, limits.inboundMonth, limits.month)
     .first<{dn: number; db: number; tn: number; tb: number; mn: number}>();
   if (!stats) throw new Error('Inbound counts unavailable');
-  const [domainCount, domainBytes, tenantCount, tenantBytes] = limits.burst;
+  const [domainCount, domainBytes, tenantCount, tenantBytes] = elevatedTenants?.split(',').some(entry=>entry.trim()===tenantId) ? plans.scale.burst : limits.burst;
   const level = limits.inboundMonth !== null && stats.mn >= limits.inboundMonth * 3 ? "month"
     : stats.dn >= domainCount || stats.db + size > domainBytes ? "domain"
     : stats.tn >= tenantCount || stats.tb + size > tenantBytes ? "tenant"
@@ -92,8 +92,8 @@ export async function insertToken(db:D1Database,tenantId:string,token:{
 
 export async function insertWebhook(db:D1Database,tenantId:string,hook:{
   id:string;url:string;domains:string[];events:EventType[];
-},gatewayHosts:readonly string[]) {
-  const url=webhookUrl(hook.url,gatewayHosts);
+},gatewayHosts:readonly string[],deniedHosts?:string) {
+  const url=webhookUrl(hook.url,gatewayHosts,deniedHosts);
   const limits=await tenantLimits(db,tenantId);
   const {meta}=await db.prepare(`INSERT INTO webhooks (id,tenant_id,url,domains,events,created_at)
     SELECT ?1,?2,?3,?4,?5,unixepoch()

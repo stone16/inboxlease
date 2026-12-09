@@ -6,7 +6,7 @@ export default defineConfig({
     miniflare: {
       compatibilityDate: '2026-08-22',
       compatibilityFlags: ['nodejs_compat'],
-      d1Databases: ['DB'],
+      d1Databases: ['DB','UPGRADE_DB'],
       r2Buckets: ['MAIL'],
       bindings: { MIGRATIONS: await readD1Migrations('migrations') },
     },

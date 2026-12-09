@@ -30,7 +30,11 @@ export default {
     }
     if (!env.WEBHOOK_MASTER_KEY) return harden(new Response(null,{status:503}));
     const mailImages=/^(?:\/t\/[a-z0-9-]+)?\/console\/(?:threads|messages)\/[a-zA-Z0-9_-]+$/.test(url.pathname);
-    try { return harden(await control(request,env,ctx,tenantId=>ctx.waitUntil(deliverDue(env,tenantId))),mailImages); }
+    try {
+      const response=await control(request,env,ctx,tenantId=>ctx.waitUntil(deliverDue(env,tenantId)));
+      const loginChallenge=url.pathname==='/auth/login' && request.method==='GET' && response.ok && !!env.TURNSTILE_SITE_KEY;
+      return harden(response,mailImages,loginChallenge);
+    }
     catch { return harden(new Response('Request failed',{status:500})); }
   },
   email: inbound,

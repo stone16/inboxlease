@@ -16,7 +16,7 @@ const followup = z.object({
   stage:z.string().max(120).nullable(),
   next_action:z.string().max(1000).nullable(),
   followup_due_at:z.number().int().min(0).max(253402300799).nullable(),
-  lead_url:z.string().max(2048).refine(value=>leadAdminUrl(value)!==null).nullable(),
+  lead_url:z.string().max(2048).nullable(),
 });
 const summary = z.object({
   thread_id:z.string(),domain:z.string(),our_addr:z.string(),counterparty:z.string(),state,tags:z.array(z.string()),
@@ -55,7 +55,7 @@ export function toolSchemas() {
 
 const epoch = (value: number) => new Date(value * 1000).toISOString();
 
-async function summarize(db: D1Database,row: Thread) {
+async function summarize(db: D1Database,row: Thread,leadPrefix?:string) {
   const count = await db.prepare('SELECT count(*) AS count FROM messages WHERE tenant_id=? AND thread_id=?')
     .bind(row.tenant_id,row.id).first<number>('count');
   return {thread_id:row.id,domain:row.domain,our_addr:row.our_addr,counterparty:row.counterparty,state:row.state,
@@ -63,10 +63,10 @@ async function summarize(db: D1Database,row: Thread) {
     lease:row.lease_owner && row.lease_until ? {owner:row.lease_owner,until:row.lease_until} : null,
     message_count:count ?? 0,last_inbound_at:row.last_inbound_at,version:row.version,
     untrusted:{subject:row.subject,stage:row.stage,next_action:row.next_action,
-      followup_due_at:row.followup_due_at,lead_url:row.lead_url}};
+      followup_due_at:row.followup_due_at,lead_url:row.lead_url && leadAdminUrl(row.lead_url,leadPrefix)}};
 }
 
-export function registerTools(server: McpServer, db: D1Database, principal: Principal, appHost:string, notify: () => void) {
+export function registerTools(server: McpServer, db: D1Database, principal: Principal, appHost:string, notify: () => void,leadPrefix?:string) {
   async function tenantSlug() {
     const slug=await db.prepare('SELECT slug FROM tenants WHERE id=?').bind(principal.tenantId).first<string>('slug');
     if (!slug) throw new ToolError('NOT_FOUND');
@@ -105,7 +105,7 @@ export function registerTools(server: McpServer, db: D1Database, principal: Prin
       .bind(principal.tenantId,domainIds(principal,'read'),domain ?? null,JSON.stringify(input.state),input.tag ?? null,
         input.mine ? principal.agent : null,query,input.cursor ?? null,input.limit+1).all<Thread>();
     const page=results.slice(0,input.limit);
-    return {tenant_slug:await tenantSlug(),threads:await Promise.all(page.map(row=>summarize(db,row))),
+    return {tenant_slug:await tenantSlug(),threads:await Promise.all(page.map(row=>summarize(db,row,leadPrefix))),
       next_cursor:results.length>input.limit ? page.at(-1)?.id : null};
   });
   register(schemas.get_thread,async input=>{
@@ -132,12 +132,12 @@ export function registerTools(server: McpServer, db: D1Database, principal: Prin
       ours:{body:truncate(String(o.body_text),input.max_chars_per_message)}}))]
       .sort((a,b)=>('sent_at' in b ? b.sent_at : b.received_at).localeCompare('sent_at' in a ? a.sent_at : a.received_at))
       .slice(0,input.last_n);
-    return {tenant_slug:await tenantSlug(),thread:await summarize(db,row),messages:timeline,outbound:outbound.results.map(o=>({
+    return {tenant_slug:await tenantSlug(),thread:await summarize(db,row,leadPrefix),messages:timeline,outbound:outbound.results.map(o=>({
       outbound_id:o.outbound_id,status:o.status,reasons:JSON.parse(String(o.policy_reasons)),decision_note:o.decision_note,
     }))};
   });
   register(schemas.set_followup,({thread_id,...patch})=>{
-      if (!Object.keys(patch).length) throw new ToolError('INVALID_FOLLOWUP');
+      if (!Object.keys(patch).length || (typeof patch.lead_url==='string' && !leadAdminUrl(patch.lead_url,leadPrefix))) throw new ToolError('INVALID_FOLLOWUP');
       return setFollowup(db,principal,thread_id,patch);
     });
   register(schemas.claim_thread,input=>claim(db,principal,input.thread_id,input.lease_seconds,input.fence));

@@ -44,9 +44,9 @@ export async function agentAction(env:Env,member:Member,form:URLSearchParams) {
       if (!domains.length || domains.length>25 || !subscribed.length ||
           subscribed.some(value=>!events.includes(value as EventType)) || url.length>2048) throw new ToolError('INVALID_WEBHOOK');
       const hosts=[env.API_HOST,env.APP_HOST];
-      try { webhookUrl(url,hosts); } catch { throw new ToolError('INVALID_WEBHOOK_URL'); }
+      try { webhookUrl(url,hosts,env.WEBHOOK_DENY_HOSTS); } catch { throw new ToolError('INVALID_WEBHOOK_URL'); }
       const hook=id('whk');
-      await insertWebhook(env.DB,tenant,{id:hook,url,domains,events:subscribed as EventType[]},hosts);
+      await insertWebhook(env.DB,tenant,{id:hook,url,domains,events:subscribed as EventType[]},hosts,env.WEBHOOK_DENY_HOSTS);
       return {label:'webhook signing secret',value:'whsec_'+createHmac('sha256',env.WEBHOOK_MASTER_KEY).update(hook).digest('base64')};
     }
     case 'disable':

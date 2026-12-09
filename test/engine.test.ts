@@ -16,7 +16,7 @@ import { id, MAIL_MAX_BYTES, PARSE_MAX_BYTES, sha256, webhookUrl } from '../src/
 import type { Env, Principal } from '../src/shared/tenancy';
 import contact from './fixtures/contact.eml?raw';
 
-const bindings=env as unknown as Env & {MIGRATIONS: Parameters<typeof applyD1Migrations>[1]};
+const bindings=env as unknown as Env & {MIGRATIONS: Parameters<typeof applyD1Migrations>[1]; UPGRADE_DB:D1Database};
 const db=bindings.DB;
 const domA='dom_'+'A'.repeat(26);
 const domB='dom_'+'B'.repeat(26);
@@ -42,12 +42,12 @@ const setup = async () => {
 };
 beforeEach(setup);
 
-const receive = async (wire: string, to='sales@shop-a.example', headers=new Headers()) => {
+const receive = async (wire: string, to='sales@shop-a.example', headers=new Headers(),config=base) => {
   const raw=new TextEncoder().encode(wire.replace(/\r?\n/g,'\r\n'));
   const {ctx,pending}=tick();
   const rejected:string[]=[];
   await inbound({from:'buyer@customer.example',to,headers,raw:new Response(raw).body!,
-    rawSize:raw.length,setReject(reason){rejected.push(reason);}},base,ctx);
+    rawSize:raw.length,setReject(reason){rejected.push(reason);}},config,ctx);
   await Promise.all(pending);
   return rejected;
 };
@@ -59,6 +59,54 @@ it('uses composite tenant and domain keys and rejects mixed OTP/send scopes',asy
   for (const scopes of ['["otp:*","send:*"]','["\\u006ftp:*","send:*"]']) {
     await expect(db.prepare("INSERT INTO tokens(id,tenant_id,agent_name,secret_sha256,scopes,created_at) VALUES ('mixed','ten_a','worker','',?,0)").bind(scopes).run()).rejects.toThrow(/CHECK/);
   }
+});
+
+it('upgrades pre-existing login tokens and outbound queue rows in place',async()=>{
+  const previous=bindings.UPGRADE_DB;
+  await applyD1Migrations(previous,bindings.MIGRATIONS.slice(0,-1));
+  await previous.batch([
+    previous.prepare("INSERT INTO tenants(id,slug,plan,created_at) VALUES ('ten_old','old','self_hosted',0)"),
+    previous.prepare("INSERT INTO domains(id,tenant_id,name,status,created_at,updated_at) VALUES (?,'ten_old','old.example','active',0,0)").bind(domA),
+    previous.prepare(`INSERT INTO threads(id,tenant_id,domain_id,our_addr,counterparty,state,created_at,updated_at)
+      VALUES ('thr_old','ten_old',?,'sales@old.example','buyer@customer.example','needs_approval',0,0)`).bind(domA),
+    previous.prepare(`INSERT INTO outbound(id,tenant_id,domain_id,thread_id,created_by,idempotency_key,request_sha256,status,
+      from_addr,to_addr,subject,body_text,based_on_version,provider_message_id,created_at,updated_at)
+      VALUES ('out_old','ten_old',?,'thr_old','human','key','hash','unknown','sales@old.example',
+      'buyer@customer.example','Synthetic subject','Synthetic body',0,'<old@customer.example>',0,unixepoch())`).bind(domA),
+    previous.prepare(`INSERT INTO login_tokens(id,email,ip_hmac,expires_at,created_at)
+      VALUES ('old-token','owner@customer.example','old-hmac',unixepoch()+900,unixepoch())`),
+  ]);
+  await applyD1Migrations(previous,bindings.MIGRATIONS);
+  expect(await previous.prepare("SELECT send_reserved FROM login_tokens WHERE id='old-token'").first('send_reserved')).toBe(1);
+  expect(await previous.prepare("SELECT status,provider_message_id,sending_started_at FROM outbound WHERE tenant_id='ten_old' AND id='out_old'").first())
+    .toEqual({status:'unknown',provider_message_id:'<old@customer.example>',sending_started_at:null});
+});
+
+it('reserves outbound capacity per tenant through concurrent claims and the scheduler',async()=>{
+  for (const n of Array.from({length:12},(_,index)=>index)) {
+    const protectedTenant=n===11;
+    const tenant=protectedTenant?'ten_b':'ten_a';
+    await db.batch([
+      db.prepare(`INSERT INTO threads(id,tenant_id,domain_id,our_addr,counterparty,state,created_at,updated_at)
+        VALUES (?1,?2,?3,?4,'buyer@customer.example','waiting_reply',0,0)`)
+        .bind('thr-'+n,tenant,protectedTenant?domB:domA,protectedTenant?'sales@shop-b.example':'sales@shop-a.example'),
+      db.prepare(`INSERT INTO outbound(id,tenant_id,domain_id,thread_id,created_by,idempotency_key,request_sha256,status,
+        from_addr,to_addr,subject,body_text,based_on_version,created_at,updated_at,next_attempt_at)
+        SELECT ?1,tenant_id,domain_id,id,'human',?1,'hash','queued',our_addr,counterparty,'Synthetic subject','Synthetic body',0,0,0,?2
+        FROM threads WHERE tenant_id=?3 AND id=?4`).bind('out-'+n,n,tenant,'thr-'+n),
+    ]);
+  }
+  const send=vi.fn(async (draft:{from:string})=>({messageId:'<provider@'+draft.from.split('@')[1]+'>'}));
+  const config={...base,MAX_GLOBAL_SENDS_PER_DAY:'2',OUTBOUND_RESERVED_TENANT:'ten_b',OUTBOUND_RESERVED_SENDS_PER_DAY:'1',
+    EMAIL:{send} as SendEmail};
+  await dispatchOne(config,'ten_b','out-0');
+  expect(send).not.toHaveBeenCalled();
+  await Promise.all(Array.from({length:11},(_,n)=>dispatchOne(config,'ten_a','out-'+n)));
+  expect(send.mock.calls.map(([draft])=>draft.from)).toEqual(['sales@shop-a.example']);
+  await cron(config);
+  expect(send.mock.calls.map(([draft])=>draft.from)).toEqual(['sales@shop-a.example','sales@shop-b.example']);
+  expect(await db.prepare("SELECT status,provider_message_id FROM outbound WHERE tenant_id='ten_b' AND id='out-11'").first())
+    .toEqual({status:'sent',provider_message_id:'<provider@shop-b.example>'});
 });
 
 it('fences simultaneous lease claims and enforces domain scope and single inflight sender',async()=>{
@@ -82,14 +130,17 @@ it('fences simultaneous lease claims and enforces domain scope and single inflig
   }
   await db.prepare("UPDATE outbound SET status='queued' WHERE tenant_id='ten_a' AND id=?").bind(first.outbound_id).run();
   let sends=0;
+  let sentHeaders:Record<string,string>|undefined;
   const sendEnv={...base,EMAIL:{async send(input: {headers:Record<string,string>}) {
     sends++;
-    expect(input.headers['X-Gateway-Ref']).toBe(first.outbound_id);
+    sentHeaders=input.headers;
     return {messageId:'<receipt@customer.example>'};
   }} as SendEmail};
   await Promise.all([dispatchOne(sendEnv,'ten_a',first.outbound_id),dispatchOne(sendEnv,'ten_a',first.outbound_id)]);
   expect(sends).toBe(1);
-  expect(await db.prepare("SELECT status FROM outbound WHERE tenant_id='ten_a' AND id=?").bind(first.outbound_id).first('status')).toBe('sent');
+  expect(sentHeaders).toEqual({'In-Reply-To':'<msg-one@customer.example>',References:'<msg-one@customer.example>'});
+  expect(await db.prepare("SELECT status,provider_message_id FROM outbound WHERE tenant_id='ten_a' AND id=?").bind(first.outbound_id).first())
+    .toEqual({status:'sent',provider_message_id:'<receipt@customer.example>'});
 });
 
 it('keeps 25 MiB streaming and parses exactly 2 MiB',async()=>{
@@ -200,6 +251,8 @@ it('validates webhook destinations and fences competing delivery workers',async(
     await db.batch([
       db.prepare("INSERT INTO webhooks(id,tenant_id,url,events,created_at) VALUES ('whk','ten_a',?,'[]',0)").bind(webhook+'/hook'),
       db.prepare("INSERT INTO deliveries(id,tenant_id,webhook_id,payload,status,next_attempt_at,created_at) VALUES ('evt:whk','ten_a','whk',?,'pending',0,0)").bind(payload),
+      db.prepare("INSERT INTO webhooks(id,tenant_id,url,events,created_at) VALUES ('whk_old','ten_a','https://sub.Protected.Example./hook','[]',0)"),
+      db.prepare("INSERT INTO deliveries(id,tenant_id,webhook_id,payload,status,next_attempt_at,created_at) VALUES ('evt:old','ten_a','whk_old',?,'pending',0,0)").bind(payload),
     ]);
     vi.stubGlobal("fetch",async (url: URL, options: RequestInit)=>{
       expect(url.href).toBe(webhook+"/hook");
@@ -209,12 +262,15 @@ it('validates webhook destinations and fences competing delivery workers',async(
       calls++;
       return new Response(null,{status:204});
     });
-    ctx.waitUntil(deliverDue(base,'ten_a'));
-    ctx.waitUntil(deliverDue(base));
+    const config={...base,WEBHOOK_DENY_HOSTS:'  PROTECTED.example.  '};
+    ctx.waitUntil(deliverDue(config,'ten_a'));
+    ctx.waitUntil(deliverDue(config));
     await Promise.all(pending);
     expect(calls).toBe(1);
     expect(await db.prepare("SELECT status,attempts FROM deliveries WHERE tenant_id='ten_a' AND id='evt:whk'").first())
       .toMatchObject({status:'delivered',attempts:1});
+    expect(await db.prepare("SELECT status,last_error FROM deliveries WHERE tenant_id='ten_a' AND id='evt:old'").first())
+      .toMatchObject({status:'pending',last_error:'WEBHOOK_REQUEST_FAILED'});
   } finally {vi.unstubAllGlobals();}
 });
 
@@ -227,6 +283,10 @@ it('checks domain burst, tenant burst, monthly hard ceiling and lease quota',asy
   await seed(99);
   await expect(checkInbound(db,'ten_a',domA,1)).rejects.toMatchObject({level:'domain'});
   await expect(checkInbound(db,'ten_a',domC,1)).rejects.toMatchObject({level:'tenant'});
+  await expect(checkInbound(db,'ten_a',domA,1,'ten_b,ten_a_extra')).rejects.toMatchObject({level:'domain'});
+  await expect(receive(contact.replace('msg-one','msg-elevated'),undefined,undefined,{...base,INBOUND_BURST_TENANTS:'ten_a'}))
+    .resolves.toEqual([]);
+  await expect(checkInbound(db,'ten_a',domA,1024*1024*1024,'ten_a')).rejects.toMatchObject({level:'domain'});
   await db.prepare("DELETE FROM messages WHERE tenant_id='ten_a' AND id LIKE 'seed-%'").run();
   await seed(1499);
   await expect(receive(contact.replace('Quote request','Another request'))).resolves.toEqual(['mailbox quota exceeded']);

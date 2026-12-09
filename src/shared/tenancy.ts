@@ -20,6 +20,14 @@ export interface Env {
   POLICY_AUD?: string;
   TEAM_DOMAIN?: string;
   MAX_GLOBAL_SENDS_PER_DAY?: string;
+  OUTBOUND_RESERVED_TENANT?: string;
+  OUTBOUND_RESERVED_SENDS_PER_DAY?: string;
+  LEAD_URL_PREFIX?: string;
+  TURNSTILE_SITE_KEY?: string;
+  TURNSTILE_SECRET_KEY?: string;
+  MAX_LOGIN_SENDS_PER_DAY?: string;
+  INBOUND_BURST_TENANTS?: string;
+  WEBHOOK_DENY_HOSTS?: string;
   BILLING_PATH?: string;
   SUPPORT_EMAIL?: string;
 }

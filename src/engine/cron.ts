@@ -12,7 +12,9 @@ export async function cron(env: Env) {
     ORDER BY updated_at LIMIT 10 /* tenancy: cron-global */`).all<SendingRow>();
   for (const row of stuck.results) await settleSend(db,row,'unknown','SEND_TIMED_OUT');
   const due=await db.prepare(`SELECT id,tenant_id FROM outbound WHERE status='queued' AND COALESCE(next_attempt_at,0)<=unixepoch()
-    ORDER BY next_attempt_at LIMIT 10 /* tenancy: cron-global */`).all<{id:string;tenant_id:string}>();
+    ORDER BY (tenant_id=?) DESC,next_attempt_at LIMIT 10 /* tenancy: cron-global */`)
+    .bind(Number(env.OUTBOUND_RESERVED_SENDS_PER_DAY)>0 ? env.OUTBOUND_RESERVED_TENANT?.trim() ?? '' : '')
+    .all<{id:string;tenant_id:string}>();
   await Promise.all(due.results.map(row => dispatchOne(env,row.tenant_id,row.id)));
   const expired=await db.prepare(`SELECT id,tenant_id,domain_id,message_id,r2_key FROM otp_codes
     WHERE expires_at<=unixepoch() OR claimed_at<=unixepoch()-60 ORDER BY expires_at LIMIT 50 /* tenancy: cron-global */`)

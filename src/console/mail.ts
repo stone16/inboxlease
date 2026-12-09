@@ -274,7 +274,7 @@ async function reader(env:Env,member:Member,base:string,csrf:string,params:URLSe
   const hidden=activity.results.filter(item=>['rejected','cancelled'].includes(item.status));
   const inflight=entries.find(item=>item.kind==='outbound' && ['held','queued','sending','unknown'].includes(item.status));
   const revision=html`<input type="hidden" name="version" value="${row.version}">`;
-  const lead=row.lead_url && leadAdminUrl(row.lead_url);
+  const lead=row.lead_url && leadAdminUrl(row.lead_url,env.LEAD_URL_PREFIX);
   return html`<div class="reading-title">${monogram(row.identity)}<div><h1>${row.subject || 'No subject'}</h1>
       <p>${row.our_addr} <span aria-hidden="true">→</span><span class="sr-only"> and </span> ${row.counterparty}</p></div></div>
     <p class="thread-badges"><span class="stamp neutral">${displayWord(row.category)}</span> ${badges(row)}</p>

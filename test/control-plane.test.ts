@@ -95,7 +95,7 @@ it('isolates hosts and sends strict headers on success and failure',async()=>{
   expect((await hit('/auth/login',{headers:{Host:'wrong.example'}})).status).toBe(404);
   const page=await hit('/auth/login');
   expect(page.headers.get('Cache-Control')).toBe('no-store, private');
-  expect(page.headers.get('Strict-Transport-Security')).toBe('max-age=31536000');
+  expect(page.headers.get('Strict-Transport-Security')).toBe('max-age=31536000; includeSubDomains');
   expect(page.headers.get('X-Frame-Options')).toBe('DENY');
   expect(page.headers.get('X-Content-Type-Options')).toBe('nosniff');
   expect(page.headers.get('Content-Security-Policy')).toContain("default-src 'none'");
@@ -207,12 +207,13 @@ it('approves, edits, rejects and reconciles unknown sends through the queue',asy
     const usage=await (await browser.hit('/console/usage')).text();
     expect(usage).toContain('<strong>Self-hosted</strong>');
     expect(usage).toContain(' / no limit');
-    expect(html).toContain('<dt>X-Gateway-Ref</dt><dd><code>'+out);
+    expect(html).toContain('<dt>Queue ID</dt><dd><code>'+out);
     expect(html).toContain('class="envelope"');
     expect(html).toContain('TAINTED');
     if (status==='unknown') {
       expect(html).toContain('<dt>Draft created (UTC)</dt>');
-      expect(html).toContain('Match X-Gateway-Ref (if available), recipient and subject in the Cloudflare Activity log.');
+      expect(html).toContain('<dt>Send attempt (UTC)</dt>');
+      expect(html).toContain('Keep Unknown when the result is ambiguous.');
       expect(html).not.toContain('Match UTC time');
     }
     if (decision==='edit') {
@@ -368,7 +369,7 @@ it('searches threads and audit, escapes inbound text and scopes downloads',async
 });
 
 it('issues and revokes scoped tokens, renders MCP configs and guards webhook registration',async()=>{
-  const browser=new Browser();
+  const browser=new Browser({...base,WEBHOOK_DENY_HOSTS:' Protected.Example. '});
   await browser.login();
   const mixed=await browser.hit('/console/agents',{action:'issue',agent:'worker',domain:domA,scope:['otp','send']});
   expect(mixed.status).toBe(400);
@@ -386,6 +387,7 @@ it('issues and revokes scoped tokens, renders MCP configs and guards webhook reg
   expect(await db.prepare("SELECT revoked_at FROM tokens WHERE tenant_id='ten_a'").first('revoked_at')).toBeGreaterThan(0);
   const form={action:'register',domain:domA,event:'thread.ready'};
   expect((await browser.hit('/console/agents',{...form,url:'https://127.1'})).status).toBe(400);
+  expect((await browser.hit('/console/webhooks',{...form,url:'https://notify.Protected.Example./hook'})).status).toBe(400);
   const registered=await browser.hit('/console/agents',{...form,url:'https://hooks.customer.example/inbox'});
   expect(registered.status).toBe(200);
   const signingSecret=(await registered.text()).match(/whsec_[A-Za-z0-9+/]+=/)?.[0];
@@ -509,6 +511,7 @@ it('keeps thread subjects out of the document title',async()=>{
 });
 
 it('mirrors untrusted follow-up fields without changing mail activity',async()=>{
+  const config={...base,LEAD_URL_PREFIX:'https://admin.example/leads'};
   const domC='dom_'+'C'.repeat(26);
   await db.batch([
     db.prepare("INSERT INTO domains(id,tenant_id,name,status,created_at,updated_at) VALUES (?,'ten_a','shop-c.example','active',0,0)").bind(domC),
@@ -517,7 +520,7 @@ it('mirrors untrusted follow-up fields without changing mail activity',async()=>
     db.prepare(`INSERT INTO webhooks(id,tenant_id,url,events,created_at)
       VALUES ('whk_followup','ten_a','https://hooks.customer.example/inbox','["thread.ready","approval.requested"]',0)`),
   ]);
-  const browser=new Browser();
+  const browser=new Browser(config);
   await browser.login();
   const path='/console/agents';
   const issue=async(preset:string)=>{
@@ -527,17 +530,17 @@ it('mirrors untrusted follow-up fields without changing mail activity',async()=>
   };
   const workerToken=await issue('worker');
   const readerToken=await issue('reader');
-  const call=async(name:string,args:Record<string,unknown>,bearer=workerToken)=>{
+  const call=async(name:string,args:Record<string,unknown>,bearer=workerToken,settings:Env=config)=>{
     const response=await hit('https://api.mail-gw.example.net/mcp',{
       method:'POST',headers:{Authorization:'Bearer '+bearer,'Content-Type':'application/json',Accept:'application/json, text/event-stream'},
       body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}}),
-    });
+    },settings);
     expect(response.status).toBe(200);
     return (await response.json<{result?:{structuredContent?:unknown;isError?:boolean}}>());
   };
   const thread_id='thr_a';
   const fields={stage:'Contacted <b>now</b>',next_action:'Review <img src=x>',followup_due_at:1796607300,
-    lead_url:'https://stometa.dev/admin/leads?lead=example.com%3Aform%3ASZ-1A2B3C4D'};
+    lead_url:'https://admin.example/leads?lead=example-ticket'};
   const empty={stage:null,next_action:null,followup_due_at:null,lead_url:null};
   const select=()=>db.prepare(`SELECT state,version,fence,lease_owner,lease_until,updated_at,last_actor,last_inbound_at,last_outbound_at
     FROM threads WHERE tenant_id='ten_a' AND id=?`).bind(thread_id).first();
@@ -552,10 +555,11 @@ it('mirrors untrusted follow-up fields without changing mail activity',async()=>
   }
   expect(await call('set_followup',{thread_id})).toMatchObject({result:{structuredContent:{code:'INVALID_FOLLOWUP'}}});
   for (const invalid of [{stage:'x'.repeat(2000)}, {next_action:'x'.repeat(2000)}, {followup_due_at:1.5},
-    ...['javascript:alert(1)','https://other.example/admin/leads?lead=test','https://user:pass@stometa.dev/admin/leads?lead=test',
-      'https://stometa.dev/admin/leads?lead=test&other=x','https://stometa.dev/admin/leads?lead=test&lead=again',
-      'https://stometa.dev/admin/leads?lead=test#fragment','https://stometa.dev/admin/leads?lead=',
-      'https://stometa.dev/administrator','https://stometa.dev/admin/%2foutside','https://stometa.dev/admin/../outside']
+    ...['javascript:alert(1)','https://other.example/admin/leads?lead=test','https://user:pass@admin.example/leads?lead=test',
+      'https://admin.example/leads?lead=test&other=x','https://admin.example/leads?lead=test&lead=again',
+      'https://admin.example/leads?lead=test#fragment','https://admin.example/leads?lead=',
+      'https://admin.example/leads-other','https://admin.example:8443/leads','https://admin.example/leads/%2foutside',
+      'https://admin.example/leads/../outside']
       .map(lead_url=>({lead_url}))]) {
     expect(await call('set_followup',{thread_id,...invalid})).toMatchObject({result:{isError:true}});
   }
@@ -590,8 +594,17 @@ it('mirrors untrusted follow-up fields without changing mail activity',async()=>
   expect(await db.prepare("SELECT count(*) AS n FROM deliveries WHERE tenant_id='ten_a'").first<number>('n')).toBe(0);
   expect(sends).toHaveLength(mailCount);
 
-  const bareLeadUrl='https://stometa.dev/admin/leads';
+  const bareLeadUrl='https://admin.example/leads';
   const trailingQuestionMark=bareLeadUrl+'?';
+  expect(await call('set_followup',{thread_id,lead_url:bareLeadUrl+'/details'},workerToken,config))
+    .toMatchObject({result:{structuredContent:{thread_id}}});
+  const disabled={...config,LEAD_URL_PREFIX:undefined};
+  expect(await call('set_followup',{thread_id,lead_url:bareLeadUrl},workerToken,disabled))
+    .toMatchObject({result:{isError:true}});
+  expect(await call('get_thread',{thread_id},readerToken,disabled))
+    .toMatchObject({result:{structuredContent:{thread:{untrusted:{lead_url:null}}}}});
+  expect(await call('get_thread',{thread_id},readerToken,{...config,LEAD_URL_PREFIX:bareLeadUrl+'?bad'}))
+    .toMatchObject({result:{structuredContent:{thread:{untrusted:{lead_url:null}}}}});
   expect(await call('set_followup',{thread_id,lead_url:bareLeadUrl})).toMatchObject({result:{structuredContent:{thread_id}}});
   expect(await call('set_followup',{thread_id,lead_url:trailingQuestionMark})).toMatchObject({result:{isError:true}});
   expect(await call('get_thread',{thread_id},readerToken)).toMatchObject({result:{structuredContent:{
@@ -661,6 +674,82 @@ it('limits Magic Links independently by email and trusted IP',async()=>{
   await browser.hit('/auth/login',{email:'another@customer.example'},{'CF-Connecting-IP':'192.0.2.20'});
   expect(await db.prepare('SELECT max(n) AS maximum FROM (SELECT count(*) n FROM login_tokens GROUP BY ip_hmac)').first('maximum')).toBe(10);
   expect(await db.prepare('SELECT count(*) n FROM login_tokens').first('n')).toBe(13);
+});
+
+it('requires a valid login challenge before sending and scopes the widget CSP to the login form',async()=>{
+  const config={...base,TURNSTILE_SITE_KEY:'synthetic-site',TURNSTILE_SECRET_KEY:'synthetic-secret'};
+  for (const incomplete of [{...config,TURNSTILE_SECRET_KEY:undefined},{...config,TURNSTILE_SITE_KEY:''}]) {
+    const browser=new Browser(incomplete);
+    expect((await browser.hit('/auth/login')).status).toBe(503);
+  }
+  const browser=new Browser(config);
+  const login=await browser.hit('/auth/login');
+  expect(login.headers.get('Content-Security-Policy')).toContain('script-src https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com');
+  const body=await login.text();
+  expect(body).toContain('data-sitekey="synthetic-site" data-action="login"');
+  expect(body).toContain('src="https://challenges.cloudflare.com/turnstile/v0/api.js"');
+  expect(body).not.toContain(config.TURNSTILE_SECRET_KEY);
+  expect((await browser.hit('/auth/verify')).headers.get('Content-Security-Policy')).not.toContain('challenges.cloudflare.com');
+  const headers={'CF-Connecting-IP':'192.0.2.1'};
+  const fields={email:owner,'cf-turnstile-response':'synthetic-token'};
+  const valid={success:true,hostname:config.APP_HOST,action:'login'};
+  let verify:()=>Response=()=>Response.json(valid);
+  const siteverify=vi.fn(async (url:string,options:RequestInit)=>{
+    expect(url).toBe('https://challenges.cloudflare.com/turnstile/v0/siteverify');
+    expect(options.redirect).toBe('error');
+    expect(String(options.body)).toBe('secret=synthetic-secret&response=synthetic-token');
+    return verify();
+  });
+  vi.stubGlobal('fetch',siteverify);
+  try {
+    expect((await browser.hit('/auth/login',fields,{...headers,Origin:'https://foreign.example'})).status).toBe(403);
+    expect((await browser.hit('/auth/login',{email:owner},headers)).status).toBe(403);
+    expect((await browser.hit('/auth/login',{...fields,'cf-turnstile-response':['one','two']},headers)).status).toBe(403);
+    expect(siteverify).not.toHaveBeenCalled();
+    for (const result of [{...valid,hostname:'foreign.example'},{...valid,action:'other'},{...valid,success:false}]) {
+      verify=()=>Response.json(result);
+      expect((await browser.hit('/auth/login',fields,headers)).status).toBe(403);
+    }
+    verify=()=>{throw new Error('Synthetic Siteverify outage');};
+    expect((await browser.hit('/auth/login',fields,headers)).status).toBe(403);
+    expect(sends).toHaveLength(0);
+    verify=()=>Response.json(valid);
+    const posted=await browser.hit('/auth/login',fields,headers);
+    expect(posted.status).toBe(200);
+    expect(posted.headers.get('Content-Security-Policy')).not.toContain('challenges.cloudflare.com');
+    expect(sends).toHaveLength(1);
+    const link=new URL(sends[0].text.split(' ').at(-1)!);
+    expect((await browser.hit(link.pathname+link.search)).status).toBe(200);
+    expect((await new Browser(config).hit(link.pathname+link.search)).status).toBe(404);
+    expect(siteverify).toHaveBeenCalledTimes(5);
+  } finally {vi.unstubAllGlobals();}
+});
+
+it('aggregates IPv6 /64 and mapped IPv4 at the login route',async()=>{
+  const browser=new Browser({...base,OPEN_SIGNUP:'free'});
+  await browser.hit('/auth/login');
+  const addresses=Array.from({length:10},(_,n)=>n%2 ? '2001:db8::'+(n+1) : '2001:0db8:0000:0000:0000:0000:0000:000'+(n+1));
+  addresses.push('2001:db8:0:0:1::1','2001:db8:0:1::1');
+  addresses.push(...Array<string>(9).fill('192.0.2.10'),'::ffff:192.0.2.10','0:0:0:0:0:ffff:c000:020a','192.0.2.11','invalid');
+  for (const [index,address] of addresses.entries()) {
+    await browser.hit('/auth/login',{email:'guest'+index+'@customer.example'},{'CF-Connecting-IP':address});
+  }
+  expect(sends.map(mail=>mail.to)).toEqual(addresses.flatMap((_,n)=>[10,22,24].includes(n) ? [] : ['guest'+n+'@customer.example']));
+});
+
+it('reserves global daily login capacity atomically and counts failed provider attempts',async()=>{
+  const attempted=vi.fn(async()=>{throw new Error('Synthetic transport error');});
+  const browser=new Browser({...base,OPEN_SIGNUP:'free',MAX_LOGIN_SENDS_PER_DAY:'3',EMAIL:{send:attempted} as SendEmail});
+  await browser.hit('/auth/login');
+  await db.prepare(`INSERT INTO login_tokens(id,email,ip_hmac,expires_at,created_at)
+    VALUES ('prior','prior@customer.example','old',unixepoch()+900,unixepoch()),
+           ('yesterday','prior@customer.example','old',0,unixepoch('now','start of day')-1)`).run();
+  const submit=(n:number)=>browser.hit('/auth/login',{email:'eligible'+n+'@customer.example'},{'CF-Connecting-IP':'192.0.2.'+n});
+  const responses=await Promise.all(Array.from({length:8},(_,index)=>submit(index+1)));
+  expect(responses.every(response=>response.status===200)).toBe(true);
+  await submit(9);
+  expect(attempted).toHaveBeenCalledTimes(2);
+  expect(await db.prepare("SELECT count(*) AS n FROM login_tokens WHERE send_reserved=1 AND id!='yesterday'").first('n')).toBe(3);
 });
 
 async function requestSignup(browser:Browser,email:string) {

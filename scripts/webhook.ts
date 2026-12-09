@@ -13,6 +13,6 @@ export async function main(args:string[]) {
     throw new Error('Usage: WEBHOOK_MASTER_KEY=… webhook SLUG URL DOMAIN_ID API_HOST APP_HOST EVENT…');
   }
   const hook=id('whk');
-  await insertWebhook(db,await tenantId(db,slug),{id:hook,url,domains:[domain],events:events as EventType[]},[apiHost,appHost]);
+  await insertWebhook(db,await tenantId(db,slug),{id:hook,url,domains:[domain],events:events as EventType[]},[apiHost,appHost],process.env.WEBHOOK_DENY_HOSTS);
   console.log(hook+' whsec_'+createHmac('sha256',master).update(hook).digest('base64'));
 }

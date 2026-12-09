@@ -20,7 +20,8 @@
     "TEAM_DOMAIN": "",
     "POLICY_AUD": "",
     "LOGIN_FROM": "login@mail-gw.example.net",
-    "MAX_GLOBAL_SENDS_PER_DAY": "100"
+    "MAX_GLOBAL_SENDS_PER_DAY": "100",
+    "MAX_LOGIN_SENDS_PER_DAY": "100"
   },
   "triggers": { "crons": ["* * * * *"] }
 }

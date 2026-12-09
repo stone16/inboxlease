@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { mailbox, sha256 } from '../shared/safety';
 import type { Env } from '../shared/tenancy';
 import { members, sessionIdentity } from './identity';
@@ -7,21 +8,50 @@ import { canSignIn, provision } from './signup';
 
 const sessionAge=14*86400;
 
+function loginIp(ip:string) {
+  const family=isIP(ip);
+  if (family===4) return ip;
+  if (family!==6 || ip.includes('%')) return null;
+  const canonical=new URL('https://['+ip+']').hostname.slice(1,-1);
+  const mapped=/^::ffff:([a-f0-9]+):([a-f0-9]+)$/.exec(canonical);
+  if (mapped) {
+    const high=parseInt(mapped[1],16);
+    const low=parseInt(mapped[2],16);
+    return [high>>8,high&255,low>>8,low&255].join('.');
+  }
+  const [left,right]=canonical.split('::');
+  const prefix=left ? left.split(':') : [];
+  if (right!==undefined) {
+    const suffix=right ? right.split(':') : [];
+    prefix.push(...Array<string>(8-prefix.length-suffix.length).fill('0'),...suffix);
+  }
+  return prefix.slice(0,4).join(':')+'::/64';
+}
+
 export async function requestLink(env:Env,ctx:Pick<ExecutionContext,'waitUntil'>,emailInput:string,ip:string,binding:string) {
   const email=mailbox(emailInput);
-  if (!email || !ip || ip.length>64 || !env.SESSION_PEPPER) return;
+  const network=ip.length<=64 ? loginIp(ip) : null;
+  const dailyLimit=Number(env.MAX_LOGIN_SENDS_PER_DAY ?? '100');
+  if (!email || !network || !env.SESSION_PEPPER || !Number.isSafeInteger(dailyLimit) || dailyLimit<=0) return;
   const token=randomToken();
   const encoder=new TextEncoder();
   const key=await crypto.subtle.importKey('raw',encoder.encode(env.SESSION_PEPPER),{name:'HMAC',hash:'SHA-256'},false,['sign']);
-  const ipHash=Buffer.from(await crypto.subtle.sign('HMAC',key,encoder.encode(ip))).toString('hex');
-  const {meta}=await env.DB.prepare(`INSERT INTO login_tokens(id,email,ip_hmac,expires_at,created_at)
-    SELECT ?1,?2,?3,unixepoch()+900,unixepoch()
+  const ipHash=Buffer.from(await crypto.subtle.sign('HMAC',key,encoder.encode(network))).toString('hex');
+  const tokenId=await sha256(token+binding);
+  const {meta}=await env.DB.prepare(`INSERT INTO login_tokens(id,email,ip_hmac,expires_at,created_at,send_reserved)
+    SELECT ?1,?2,?3,unixepoch()+900,unixepoch(),0
     WHERE (SELECT count(*) FROM login_tokens WHERE email=?2 AND created_at>unixepoch()-900)<3
       AND (SELECT count(*) FROM login_tokens WHERE ip_hmac=?3 AND created_at>unixepoch()-3600)<10`)
-    .bind(await sha256(token+binding),email,ipHash).run();
+    .bind(tokenId,email,ipHash).run();
   if (!meta.changes) return;
   ctx.waitUntil((async()=>{
     if (!await canSignIn(env,email)) return;
+    const reserved=await env.DB.prepare(`UPDATE login_tokens SET send_reserved=1
+      WHERE id=? AND send_reserved=0 AND expires_at>unixepoch()
+      AND created_at>=unixepoch('now','start of day')
+      AND (SELECT count(*) FROM login_tokens WHERE send_reserved=1 AND created_at>=unixepoch('now','start of day'))<?`)
+      .bind(tokenId,dailyLimit).run();
+    if (!reserved.meta.changes) return;
     const link='https://'+env.APP_HOST+'/auth/verify?t='+token;
     await env.EMAIL.send({from:env.LOGIN_FROM,to:email,subject:'Sign in to inboxlease',text:'Confirm sign-in: '+link});
   })().catch(()=>undefined));
@@ -29,7 +59,7 @@ export async function requestLink(env:Env,ctx:Pick<ExecutionContext,'waitUntil'>
 
 export async function inspectLink(env:Env,token:string,binding:string) {
   if (!tokenPattern.test(token) || !tokenPattern.test(binding)) return null;
-  const email=await env.DB.prepare(`SELECT email FROM login_tokens WHERE id=? AND consumed_at IS NULL AND expires_at>unixepoch()`)
+  const email=await env.DB.prepare(`SELECT email FROM login_tokens WHERE id=? AND send_reserved=1 AND consumed_at IS NULL AND expires_at>unixepoch()`)
     .bind(await sha256(token+binding)).first<string>('email');
   if (!email || !await canSignIn(env,email)) return null;
   return email;
