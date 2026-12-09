@@ -243,30 +243,29 @@ it('validates webhook destinations and fences competing delivery workers',async(
     'https://api.mail-gw.example.net.','https://receiver.customer.example:444']) {
     expect(()=>webhookUrl(target,[base.API_HOST,base.APP_HOST])).toThrow();
   }
-  let calls=0;
+  const requests:{url:string;options:RequestInit}[]=[];
   try {
     const {ctx,pending}=tick();
-    const webhook='https://receiver.customer.example';
+    const webhook='https://receiver.customer.example/hook';
+    const deniedWebhook='https://sub.protected.example./hook';
     const payload='{"type":"thread.ready"}';
     await db.batch([
-      db.prepare("INSERT INTO webhooks(id,tenant_id,url,events,created_at) VALUES ('whk','ten_a',?,'[]',0)").bind(webhook+'/hook'),
+      db.prepare("INSERT INTO webhooks(id,tenant_id,url,events,created_at) VALUES ('whk','ten_a',?,'[]',0)").bind(webhook),
       db.prepare("INSERT INTO deliveries(id,tenant_id,webhook_id,payload,status,next_attempt_at,created_at) VALUES ('evt:whk','ten_a','whk',?,'pending',0,0)").bind(payload),
-      db.prepare("INSERT INTO webhooks(id,tenant_id,url,events,created_at) VALUES ('whk_old','ten_a','https://sub.Protected.Example./hook','[]',0)"),
+      db.prepare("INSERT INTO webhooks(id,tenant_id,url,events,created_at) VALUES ('whk_old','ten_a',?,'[]',0)").bind(deniedWebhook),
       db.prepare("INSERT INTO deliveries(id,tenant_id,webhook_id,payload,status,next_attempt_at,created_at) VALUES ('evt:old','ten_a','whk_old',?,'pending',0,0)").bind(payload),
     ]);
     vi.stubGlobal("fetch",async (url: URL, options: RequestInit)=>{
-      expect(url.href).toBe(webhook+"/hook");
-      expect(options.redirect).toBe("manual");
-      expect(options.body).toBe(payload);
-      expect(new Headers(options.headers).get("webhook-signature")).toMatch(/^v1,/);
-      calls++;
+      requests.push({url:url.href,options});
       return new Response(null,{status:204});
     });
     const config={...base,WEBHOOK_DENY_HOSTS:'  PROTECTED.example.  '};
     ctx.waitUntil(deliverDue(config,'ten_a'));
     ctx.waitUntil(deliverDue(config));
     await Promise.all(pending);
-    expect(calls).toBe(1);
+    expect(requests.map(request=>request.url)).toEqual([webhook]);
+    expect(requests[0].options).toMatchObject({redirect:'manual',body:payload});
+    expect(new Headers(requests[0].options.headers).get('webhook-signature')).toMatch(/^v1,/);
     expect(await db.prepare("SELECT status,attempts FROM deliveries WHERE tenant_id='ten_a' AND id='evt:whk'").first())
       .toMatchObject({status:'delivered',attempts:1});
     expect(await db.prepare("SELECT status,last_error FROM deliveries WHERE tenant_id='ten_a' AND id='evt:old'").first())
