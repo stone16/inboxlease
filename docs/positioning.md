@@ -47,7 +47,7 @@ LLM teams already run this split. Portkey and Langfuse sit between an applicatio
 | 1. Draft, then a human sends | Shipped. Injection detection is Partial. | `v0.1.0` |
 | 2. Scoped, revocable access with provider keys kept out of agent hands | Shipped. Per-task token lifetimes are Partial. | `v0.1.0` |
 | 3. MCP, A2A, thread grouping, claim fencing and OTP | MCP, fencing and OTP isolation Shipped. A2A, thread grouping and OTP detection Partial. | MCP `v0.1.0`, A2A `v0.1.5` |
-| 4. Audit and tenant isolation | Shipped for writes and OTP reads. Thread reads, claims and the console audit view Partial. | `v0.1.0` |
+| 4. Audit and tenant isolation | Shipped for most writes and for OTP reads. Thread reads, claims, the start of dispatch and the console audit view Partial. | `v0.1.0` |
 
 ### 1. Draft, then a human sends
 
@@ -88,27 +88,27 @@ Tests: `issues read-only tokens across selected domains and rejects expired or r
 
 - MCP over Streamable HTTP with eight tools. Schemas are published at `/docs/mcp-schema.json` ([agent guide](agents.md)).
 - One live lease per thread. A second claimer gets `LEASE_CONFLICT` and a stale fence gets `LEASE_LOST`. `submit_reply` takes an idempotency key: a replay returns the first result, and a changed body under the same key returns `IDEMPOTENCY_MISMATCH`. A thread can have one outbound reply in flight.
-- OTP: intake detects a code or sign-in link and writes the raw message under a tenant-scoped ephemeral prefix. The stored message body is a placeholder, so thread reads never return the code. `get_otp` needs a separate `otp` scope and claims the newest match for one agent, which can read it again for 60 seconds. Codes expire ten minutes after receipt and the scheduler purges them ([`otp.ts`](../src/engine/inbound/otp.ts), [`handler.ts`](../src/engine/inbound/handler.ts)).
+- OTP: for a message up to 2 MiB, intake detects a code or sign-in link and writes the raw message under a tenant-scoped ephemeral prefix. The stored subject and body are placeholders, so thread reads do not return a detected code. `get_otp` needs a separate `otp` scope and claims the newest match for one agent, which can read it again for 60 seconds. Codes expire ten minutes after receipt and the scheduler purges them ([`otp.ts`](../src/engine/inbound/otp.ts), [`handler.ts`](../src/engine/inbound/handler.ts)).
 
 Test: `isolates OTP before archive, makes it single-consumer and physically purges it`.
 
 **Partial**
 
 - A2A 1.0 JSON-RPC with an Agent Card covers one skill: a read-only status lookup for a known thread. The lookup creates no tasks, so `ListTasks` succeeds with an empty page. `GetTask`, `CancelTask` and a `SendMessage` that targets a task return `-32001`. Streaming, task subscriptions and the extended card return `-32004`, and the four push-notification configuration methods return `-32003`. Drafting stays on MCP ([`server.ts`](../src/engine/a2a/server.ts), [A2A contract](agents.md#a2a-thread-status)).
-- Thread grouping matches `In-Reply-To` and `References` first. It then falls back to the same address pair and normalized subject within 60 days ([`thread.ts`](../src/engine/inbound/thread.ts)). A new conversation that reuses a subject can join an old thread. A reply that drops its reply headers and changes the subject, or arrives after 60 days, starts a new one.
-- OTP detection depends on keywords such as "verification code" or "one-time". A code sent without those words arrives as normal mail.
+- Thread grouping first matches `In-Reply-To` and `References` against stored messages, with no age limit. Without a header match, it falls back to the same address pair and normalized subject on a thread updated in the last 60 days ([`thread.ts`](../src/engine/inbound/thread.ts)). A new conversation that reuses a subject can join a recent thread. A reply without matching reply headers starts a new thread if its subject changed or the old thread has not been updated for 60 days.
+- OTP detection depends on keywords such as "verification code" or "one-time". A code sent without those words arrives as normal mail. Messages over 2 MiB skip detection, so thread reads return their subject even when it contains a code.
 
 ### 4. Audit and tenant isolation
 
 **Shipped**
 
-- Thread and outbound state changes commit in the same D1 batch as their audit row. Recorded actions include `outbound.submit`, the approver decisions (`approve`, `reject`, `confirm_sent`, `retry`, `void`), send outcomes, `thread.release`, `thread.resolve`, `thread.set_followup`, `thread.label`, `lease.expire`, `otp.read`, `inbound.received` and `inbound.fuse`. The console shows an audit timeline for the workspace on **Usage** and for each thread on its page.
+- Most thread and outbound state changes commit in the same D1 batch as their audit row; the exceptions are listed under Partial. Recorded actions include `outbound.submit`, the approver decisions (`approve`, `reject`, `confirm_sent`, `retry`, `void`), send outcomes, `thread.release`, `thread.resolve`, `thread.set_followup`, `thread.label`, `lease.expire`, `otp.read`, `inbound.received` and `inbound.fuse`. The console shows an audit timeline for the workspace on **Usage** and for each thread on its page.
 - Every tenant query is scoped by tenant ID, and child rows use composite tenant and domain keys. A boundary test rejects SQL that projects a tenant ID without filtering by it ([`boundaries.test.ts`](../test/boundaries.test.ts)).
 - The API host and app host are separate. Raw mail downloads require an authorized message row and the matching tenant and domain archive prefix ([security model](security-model.md)).
 
 **Partial**
 
-- MCP thread reads (`list_threads`, `get_thread`), A2A lookups and `claim_thread` do not write audit rows. The thread keeps the last actor.
+- MCP thread reads (`list_threads`, `get_thread`), A2A lookups, `claim_thread` and the dispatch step that moves a queued reply to sending do not write audit rows ([`dispatch.ts`](../src/engine/outbound/dispatch.ts)). The thread keeps the last actor, and the send outcome that follows is audited.
 - Each console audit timeline shows only the latest 100 rows. Older rows stay in D1, but the console has no audit search, paging or export. Search lives on the **Mail** thread list and matches subject and counterparty.
 - Audit rows live in the same database as the mail metadata, with no tamper-evident chain.
 
