@@ -2,7 +2,7 @@
 
 inboxlease is a self-hosted email gateway for agents. Agents read and draft through MCP. A human reviews every outbound message in the web console.
 
-> An Agent Email Control Plane: Resend, Amazon SES and Postmark deliver mail, and InboxLease decides what an agent may read, draft and send.
+> An Agent Email Control Plane: the email provider delivers mail, InboxLease decides what an agent may read and draft, and a person approves every send.
 
 See [positioning](docs/positioning.md) for what is shipped, partial and planned.
 

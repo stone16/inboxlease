@@ -32,7 +32,7 @@ LLM teams already run this split. Portkey and Langfuse sit between an applicatio
 | Layer | Limit | Source |
 | --- | --- | --- |
 | Provider | Cloudflare Email Sending rate, daily and recipient restrictions. Rate and daily-limit errors retry up to four times, then the send fails. | [`dispatch.ts`](../src/engine/outbound/dispatch.ts) |
-| Instance | `MAX_GLOBAL_SENDS_PER_DAY`, default 100 per UTC day | [`dispatch.ts`](../src/engine/outbound/dispatch.ts), [deployment](deploy.md#security-settings) |
+| Instance | `MAX_GLOBAL_SENDS_PER_DAY`, default 100 per UTC day across all workspaces. It counts messages that are sending, sent or Unknown. Mail over the cap stays queued for a later run. | [`dispatch.ts`](../src/engine/outbound/dispatch.ts), [`wrangler.example.jsonc`](../wrangler.example.jsonc), [deployment](deploy.md#security-settings) |
 | Workspace | Hosted plans: Free 20 per day and 100 per month, Pro 300 and 3,000, Scale 3,000 and 30,000. Self-hosted workspaces have no plan cap. | [`provider.ts`](../src/billing/provider.ts) |
 | Agent | 10 draft submissions per hour by default | [`0001_init.sql`](../migrations/0001_init.sql), [`state.ts`](../src/core/state.ts) |
 
@@ -47,7 +47,7 @@ LLM teams already run this split. Portkey and Langfuse sit between an applicatio
 | 1. Draft, then a human sends | Shipped. Injection detection is Partial. | `v0.1.0` |
 | 2. Scoped, revocable access with provider keys kept out of agent hands | Shipped. Per-task token lifetimes are Partial. | `v0.1.0` |
 | 3. MCP, A2A, thread grouping, claim fencing and OTP | MCP, fencing and OTP isolation Shipped. A2A, thread grouping and OTP detection Partial. | MCP `v0.1.0`, A2A `v0.1.5` |
-| 4. Audit and tenant isolation | Shipped for writes and OTP reads. Thread reads and claims Partial. | `v0.1.0` |
+| 4. Audit and tenant isolation | Shipped for writes and OTP reads. Thread reads, claims and the console audit view Partial. | `v0.1.0` |
 
 ### 1. Draft, then a human sends
 
@@ -71,8 +71,8 @@ Tests: `approves, edits, rejects and reconciles unknown sends through the queue`
 
 **Shipped**
 
-- Scopes combine an action with a domain, for example `read:<domain>` or `draft:<domain>`. Each MCP call checks the workspace, the action and that the domain is still active. Disabling a domain removes agent access to it ([`lease.ts`](../src/core/lease.ts), [`tools.ts`](../src/engine/mcp/tools.ts)).
-- Revoking a token in **Agents** takes effect on the next request. Tokens expire 90 days after issue. Core stores only a SHA-256 digest of the secret and shows the secret once ([`bearer.ts`](../src/auth/bearer.ts), [`agents.ts`](../src/console/agents.ts)).
+- A scope pairs an action with one domain ID, or with `*` (**All domains** in the console), for example `read:<domain ID>` or `draft:*`. `*` covers every active domain in the workspace, including domains activated later. Each MCP tool call checks the workspace, the action and that the domain is still active; tool discovery lists all eight tools to every token. Disabling a domain removes agent access to it ([`lease.ts`](../src/core/lease.ts), [`tools.ts`](../src/engine/mcp/tools.ts)).
+- Revoking a token under **Settings → API keys** takes effect on the next request. Tokens expire 90 days after issue. Core stores only a SHA-256 digest of the secret and shows the secret once ([`bearer.ts`](../src/auth/bearer.ts), [`agents.ts`](../src/console/agents.ts)).
 - `claim_thread` grants a thread lease of 60 to 900 seconds (default 300) with a fence number. A draft is accepted only with a live lease, the current fence and the current thread version. Expired leases are recovered by the scheduler and recorded in the audit log ([`state.ts`](../src/core/state.ts)).
 - Agents never hold provider credentials. Core sends through the Worker's `EMAIL` binding, which a bearer token cannot reach. Each webhook gets its own signing secret, derived from a Worker secret that agents never see.
 
@@ -94,7 +94,7 @@ Test: `isolates OTP before archive, makes it single-consumer and physically purg
 
 **Partial**
 
-- A2A 1.0 JSON-RPC with an Agent Card covers one skill: a read-only status lookup for a known thread. Tasks, streaming and push notifications return protocol errors. Drafting stays on MCP ([`server.ts`](../src/engine/a2a/server.ts), [A2A contract](agents.md#a2a-thread-status)).
+- A2A 1.0 JSON-RPC with an Agent Card covers one skill: a read-only status lookup for a known thread. The lookup creates no tasks, so `ListTasks` succeeds with an empty page. `GetTask`, `CancelTask` and a `SendMessage` that targets a task return `-32001`. Streaming, task subscriptions and the extended card return `-32004`, and the four push-notification configuration methods return `-32003`. Drafting stays on MCP ([`server.ts`](../src/engine/a2a/server.ts), [A2A contract](agents.md#a2a-thread-status)).
 - Thread grouping matches `In-Reply-To` and `References` first. It then falls back to the same address pair and normalized subject within 60 days ([`thread.ts`](../src/engine/inbound/thread.ts)). A new conversation that reuses a subject can join an old thread. A reply that drops its reply headers and changes the subject, or arrives after 60 days, starts a new one.
 - OTP detection depends on keywords such as "verification code" or "one-time". A code sent without those words arrives as normal mail.
 
@@ -102,14 +102,15 @@ Test: `isolates OTP before archive, makes it single-consumer and physically purg
 
 **Shipped**
 
-- Thread and outbound state changes commit in the same D1 batch as their audit row. Recorded actions include `outbound.submit`, the approver decisions (`approve`, `reject`, `confirm_sent`, `retry`, `void`), send outcomes, `thread.release`, `thread.resolve`, `thread.set_followup`, `thread.label`, `lease.expire`, `otp.read`, `inbound.received` and `inbound.fuse`. The console audit view is searchable.
+- Thread and outbound state changes commit in the same D1 batch as their audit row. Recorded actions include `outbound.submit`, the approver decisions (`approve`, `reject`, `confirm_sent`, `retry`, `void`), send outcomes, `thread.release`, `thread.resolve`, `thread.set_followup`, `thread.label`, `lease.expire`, `otp.read`, `inbound.received` and `inbound.fuse`. The console shows an audit timeline for the workspace on **Usage** and for each thread on its page.
 - Every tenant query is scoped by tenant ID, and child rows use composite tenant and domain keys. A boundary test rejects SQL that projects a tenant ID without filtering by it ([`boundaries.test.ts`](../test/boundaries.test.ts)).
 - The API host and app host are separate. Raw mail downloads require an authorized message row and the matching tenant and domain archive prefix ([security model](security-model.md)).
 
 **Partial**
 
 - MCP thread reads (`list_threads`, `get_thread`), A2A lookups and `claim_thread` do not write audit rows. The thread keeps the last actor.
-- Audit rows live in the same database as the mail metadata. There is no export or tamper-evident chain.
+- Each console audit timeline shows only the latest 100 rows. Older rows stay in D1, but the console has no audit search, paging or export. Search lives on the **Mail** thread list and matches subject and counterparty.
+- Audit rows live in the same database as the mail metadata, with no tamper-evident chain.
 
 ## Two ways to run it
 
