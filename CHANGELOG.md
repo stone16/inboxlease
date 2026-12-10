@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.7
+
+- Harden Magic Link sign-in with network-based throttling, a daily send cap and optional Turnstile verification.
+- Add configurable tenant outbound reservations and inbound burst limits, and show when an unknown send's attempt time is unavailable.
+- Apply the webhook host denylist at configuration and delivery, and validate lead links against a configured HTTPS origin and path prefix.
+- Document InboxLease as an email control plane for agents, including its approval, access and audit boundaries.
+
+## 0.1.6
+
+- Make Mail the workspace home, with topic and status filters, editable categories and retained image previews.
+- Streamline the thread reader, approval queue and agent access screens.
+
 ## 0.1.5
 
 - Add Agent Card discovery and a scoped A2A JSON-RPC lookup for the status of a known thread.
