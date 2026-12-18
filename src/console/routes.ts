@@ -1,3 +1,5 @@
+import { raw } from 'hono/html';
+import { loginScript } from '../auth/login-script';
 import { accessEmail,authMode,members,sessionIdentity } from '../auth/identity';
 import { consumeLink,inspectLink,logout,requestLink } from '../auth/magic';
 import { checkedForm,cookie,csrfCookie,loginCookie,randomToken,setCookie,tokenPattern } from '../auth/security';
@@ -50,9 +52,11 @@ export async function control(request:Request,env:Env,ctx:Pick<ExecutionContext,
     }
     return show(page('Sign in',html`<p>One-time link, valid 15 minutes in this browser.</p><form class="auth-form" action="/auth/login" method="post">${csrfField(csrf)}
       <label>Email address <input name="email" type="email" required maxlength="254" autocomplete="email"></label>
-      ${challenge ? html`<div class="cf-turnstile" data-sitekey="${env.TURNSTILE_SITE_KEY}" data-action="${turnstileAction}"></div>` : ''}
-      <button class="primary">Send sign-in link</button></form>
-      ${challenge ? html`<script src="${turnstileOrigin}/turnstile/v0/api.js" async defer></script>` : ''}`,csrf));
+      ${challenge ? html`<div class="cf-turnstile" data-sitekey="${env.TURNSTILE_SITE_KEY}" data-action="${turnstileAction}"
+        data-callback="loginVerified" data-error-callback="loginFailed" data-expired-callback="loginExpired" data-timeout-callback="loginExpired"></div>
+        <p id="verification-status" role="status">Waiting for verification. If it does not load, enable JavaScript and reload.</p>` : ''}
+      <button class="primary"${challenge ? ' disabled' : ''}>Send sign-in link</button></form>
+      ${challenge ? html`<script>${raw(loginScript)}</script><script id="turnstile-api" src="${turnstileOrigin}/turnstile/v0/api.js" async defer></script>` : ''}`,csrf));
   }
   if (path==='/auth/verify') {
     const binding=cookie(request,loginCookie) ?? '';

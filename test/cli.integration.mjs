@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -356,5 +357,56 @@ test('A2A v1.0.1 JSON-RPC exposes only scoped, synchronous thread status', { tim
       throw new Error('Pinned upstream TCK exited with code ' + error.code);
     });
     t.diagnostic(result.stdout.trim());
+  }
+});
+
+test('login enables submission only after Turnstile completes and recovers from failures', async t => {
+  const harness = createTestHarness({
+    workers: [{
+      configPath: 'wrangler.example.jsonc',
+      secrets: { WEBHOOK_MASTER_KEY: 'synthetic', SESSION_PEPPER: 'synthetic',
+        TURNSTILE_SITE_KEY: 'synthetic-site', TURNSTILE_SECRET_KEY: 'synthetic-secret' },
+    }],
+  });
+  t.after(() => harness.close());
+  await harness.listen();
+  const response = await harness.fetch(app + '/auth/login');
+  const body = await response.text();
+  assert.match(body, /<button class="primary" disabled>Send sign-in link/);
+  assert.match(body, /role="status">Waiting for verification/);
+  const script = body.match(/<script>([^]*?)<\/script>/)[1];
+  assert.ok(body.indexOf(script) < body.indexOf('src="https://challenges.cloudflare.com'));
+  const hash = createHash('sha256').update(script).digest('base64');
+  const csp = response.headers.get('Content-Security-Policy');
+  assert.equal(csp.match(/script-src [^;]+/)[0], `script-src https://challenges.cloudflare.com 'sha256-${hash}'`);
+  assert.match(csp, /frame-src https:\/\/challenges.cloudflare.com/);
+
+  const button = { disabled: true };
+  const status = {};
+  const events = {};
+  let timer;
+  const window = { addEventListener(name, fn) { events[name] = fn; } };
+  const document = { querySelector(selector) {
+    if (selector === '.auth-form button') return button;
+    assert.equal(selector, '#verification-status');
+    assert.ok(body.includes('id="verification-status"'));
+    return status;
+  }};
+  runInNewContext(script, { window, document, setTimeout(fn) { timer = fn; }, clearTimeout() { timer = null; } });
+  const callback = attr => window[body.match(new RegExp('data-' + attr + '="([^"]+)"'))[1]];
+  assert.ok(body.includes('id="turnstile-api"'));
+  timer();
+  assert.match(status.textContent, /reload/i);
+  assert.equal(button.disabled, true);
+  events.error({ target: { id: 'turnstile-api' } });
+  assert.match(status.textContent, /could not load/i);
+  for (const fail of [callback('error-callback'), callback('expired-callback'), callback('timeout-callback'),
+    events.offline, () => events.pageshow({ persisted: true }), () => callback('callback')('')]) {
+    callback('callback')('synthetic-token');
+    assert.equal(button.disabled, false);
+    assert.equal(timer, null);
+    fail();
+    assert.equal(button.disabled, true);
+    assert.match(status.textContent, /reload/i);
   }
 });

@@ -1,5 +1,6 @@
-import { timingSafeEqual } from 'node:crypto';
+import { createHash,timingSafeEqual } from 'node:crypto';
 import type { Env } from '../shared/tenancy';
+import { loginScript } from './login-script';
 import { turnstileOrigin } from './turnstile';
 
 export const sessionCookie='__Host-il_s';
@@ -39,6 +40,7 @@ export async function checkedForm(request:Request,env:Env) {
     timingSafeEqual(Buffer.from(expected),Buffer.from(supplied)) ? form : null;
 }
 
+const loginHash=createHash('sha256').update(loginScript).digest('base64');
 export function harden(response:Response,mailImages=false,loginChallenge=false) {
   const headers=new Headers(response.headers);
   headers.set('Cache-Control','no-store, private');
@@ -47,6 +49,6 @@ export function harden(response:Response,mailImages=false,loginChallenge=false) 
   headers.set('Referrer-Policy','strict-origin');
   headers.set('Strict-Transport-Security','max-age=31536000; includeSubDomains');
   headers.set('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"+
-    (mailImages ? "; img-src 'self'" : "")+(loginChallenge ? '; script-src '+turnstileOrigin+'; frame-src '+turnstileOrigin : ''));
+    (mailImages ? "; img-src 'self'" : "")+(loginChallenge ? `; script-src ${turnstileOrigin} 'sha256-${loginHash}'; frame-src ${turnstileOrigin}` : ''));
   return new Response(response.body,{status:response.status,headers});
 }
