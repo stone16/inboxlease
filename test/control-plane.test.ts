@@ -682,6 +682,47 @@ it('limits Magic Links independently by email and trusted IP',async()=>{
   expect(await db.prepare('SELECT count(*) n FROM login_tokens').first('n')).toBe(13);
 });
 
+it('logs only fixed Turnstile failure reasons, status and known codes',async()=>{
+  const browser=new Browser({...base,TURNSTILE_SITE_KEY:'synthetic-site',TURNSTILE_SECRET_KEY:'synthetic-secret'});
+  await browser.hit('/auth/login');
+  const warn=vi.spyOn(console,'warn').mockImplementation(()=>{});
+  const fetch=vi.fn<()=>Promise<Response>>();
+  vi.stubGlobal('fetch',fetch);
+  const valid={success:true,hostname:base.APP_HOST,action:'login'};
+  const rejected={success:false,'error-codes':[owner,'invalid-input-response',{},'invalid-input-response','timeout-or-duplicate']};
+  const codes=['invalid-input-response','timeout-or-duplicate'];
+  async function fails(reason:string,status:number|null=null,errorCodes:string[]=[],token:string|string[]='synthetic-token') {
+    expect((await browser.hit('/auth/login',{email:owner,'cf-turnstile-response':token},{'CF-Connecting-IP':'192.0.2.1'})).status).toBe(403);
+    expect(warn.mock.calls).toEqual([[{reason,status,errorCodes}]]);
+    warn.mockClear();
+  }
+  try {
+    await fails('missing_token',null,[],'');
+    await fails('duplicate_token',null,[],['one','two']);
+    await fails('token_too_long',null,[],'x'.repeat(2049));
+    expect(fetch).not.toHaveBeenCalled();
+    fetch.mockResolvedValueOnce(Response.json(rejected,{status:400}));
+    await fails('siteverify_http_error',400,codes);
+    fetch.mockResolvedValueOnce(new Response(owner,{status:503}));
+    await fails('siteverify_http_error',503);
+    fetch.mockResolvedValueOnce(Response.json(rejected));
+    await fails('siteverify_failed',200,codes);
+    fetch.mockResolvedValueOnce(Response.json({...valid,hostname:owner}));
+    await fails('hostname_mismatch',200);
+    fetch.mockResolvedValueOnce(Response.json({...valid,action:owner}));
+    await fails('action_mismatch',200);
+    fetch.mockResolvedValueOnce(new Response(owner));
+    await fails('exception',200);
+    fetch.mockRejectedValueOnce(new Error(owner));
+    await fails('exception');
+    fetch.mockRejectedValueOnce(new DOMException(owner,'TimeoutError'));
+    await fails('timeout');
+    fetch.mockResolvedValueOnce(Response.json(valid));
+    expect((await browser.hit('/auth/login',{email:owner,'cf-turnstile-response':'synthetic-token'})).status).toBe(200);
+    expect(warn).not.toHaveBeenCalled();
+  } finally {warn.mockRestore();vi.unstubAllGlobals();}
+});
+
 it('requires a valid login challenge before sending and scopes the widget CSP to the login form',async()=>{
   const config={...base,TURNSTILE_SITE_KEY:'synthetic-site',TURNSTILE_SECRET_KEY:'synthetic-secret'};
   for (const incomplete of [{...config,TURNSTILE_SECRET_KEY:undefined},{...config,TURNSTILE_SITE_KEY:''}]) {
@@ -690,7 +731,9 @@ it('requires a valid login challenge before sending and scopes the widget CSP to
   }
   const browser=new Browser(config);
   const login=await browser.hit('/auth/login');
-  expect(login.headers.get('Content-Security-Policy')).toContain('script-src https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com');
+  const plain=await new Browser(base).hit('/auth/login');
+  expect(plain.headers.get('Content-Security-Policy')).not.toContain('script-src');
+  expect(await plain.text()).toContain('<button class="primary">Send sign-in link</button>');
   const body=await login.text();
   expect(body).toContain('data-sitekey="synthetic-site" data-action="login"');
   expect(body).toContain('src="https://challenges.cloudflare.com/turnstile/v0/api.js"');
