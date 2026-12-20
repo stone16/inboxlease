@@ -13,6 +13,7 @@
 | scripts/ | Admin CLI via Wrangler |
 | docs/ | Read deployment steps before changing a Cloudflare environment |
 | test/ | Local workerd verification |
+| .agents/skills/verify/ | End-to-end local Workers verification skill and feature map |
 
 ## Data-plane rules
 
@@ -27,4 +28,4 @@
 - Require human approval for outbound mail. Never retry an ambiguous provider result automatically.
 - Use synthetic email and reserved domains in examples and tests.
 
-Run `npm run typecheck` and `npm test` locally. Use `npm run admin -- <command>` for local administration. See [deployment](docs/deploy.md) before passing `--remote`.
+Run `npm run typecheck` and `npm test` locally. For end-to-end isolated local Workers verification with synthetic fixtures, follow [.agents/skills/verify/SKILL.md](.agents/skills/verify/SKILL.md). Use `npm run admin -- <command>` for local administration. See [deployment](docs/deploy.md) before passing `--remote`.
