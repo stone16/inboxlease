@@ -24,3 +24,4 @@ Preconditions:
 
 - Never print or persist raw OTP values in stdout, stderr, or evidence JSON; `AGENTS.md` requires keeping OTP values out of logs.
 - Missing `otp:` scope returns `NOT_FOUND` to avoid revealing domain or OTP existence.
+- OTP rows expire 10 minutes after receipt; once claimed, only the claiming agent can re-read the same claim within 60 seconds while unexpired (`src/engine/inbound/otp.ts`).

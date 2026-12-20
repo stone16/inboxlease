@@ -2,10 +2,10 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createConnection } from 'node:net';
-import { dirname, resolve } from 'node:path';
+import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { createTestHarness } from 'wrangler';
@@ -30,8 +30,25 @@ function usage() {
   verify-harness.mjs doctor  --state-dir <dir>
   verify-harness.mjs run     --state-dir <dir> --evidence-dir <dir> [--only <feature,...>]
   verify-harness.mjs cleanup --state-dir <dir>
-  verify-harness.mjs _serve  --state-dir <dir> [--api-port <port>] [--app-port <port>]`);
+  verify-harness.mjs _serve  --state-dir <dir> --run-id <id> [--api-port <port>] [--app-port <port>]`);
 }
+
+function isPathInside(parentDir, childPath) {
+  const rel = relative(parentDir, childPath);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+function matchesOwnedServeCommand(cmd, absStateDir, runId) {
+  return (
+    cmd.includes('verify-harness.mjs') &&
+    cmd.includes('_serve') &&
+    Boolean(runId) &&
+    cmd.includes(`--run-id ${runId}`) &&
+    cmd.includes(`--state-dir ${absStateDir}`)
+  );
+}
+
+const KNOWN_STATE_FILES = ['state.json', 'tokens.json', 'server.log'];
 
 function parsePort(raw, label) {
   if (raw === undefined) return 0;
@@ -175,6 +192,7 @@ async function seedAndIngest(worker) {
   const tokens = {};
   const tokenDefs = [
     ['A', 'ten_verify', 'reader', [`read:${domA}`], null],
+    ['D', 'ten_verify', 'allDomainsReader', ['read:*'], null],
     ['W', 'ten_verify', 'worker', [`read:${domA}`, `draft:${domA}`], null],
     ['O', 'ten_verify', 'otp', [`otp:${domA}`], null],
     ['R', 'ten_verify', 'revoked', [`read:${domA}`], 1],
@@ -199,6 +217,15 @@ async function seedAndIngest(worker) {
     throw new Error(`Synthetic contact.eml ingestion failed: ${JSON.stringify(contactRes)}`);
   }
 
+  const threadRow = await db.prepare(
+    `SELECT id FROM threads WHERE tenant_id='ten_verify' AND domain_id=?1 AND our_addr='sales@shop-a.example' AND subject='Quote request' ORDER BY created_at DESC, id DESC LIMIT 1`,
+  )
+    .bind(domA)
+    .first();
+  if (!threadRow?.id) {
+    throw new Error('Expected ingested contact.eml thread in D1, found none.');
+  }
+
   // Ingest synthetic OTP email through local Worker inbound handler (reserved .example domains only).
   const otpEml = [
     'From: Synthetic Auth <no-reply@auth.example>',
@@ -219,13 +246,6 @@ async function seedAndIngest(worker) {
     throw new Error(`Synthetic OTP email ingestion failed: ${JSON.stringify(otpRes)}`);
   }
 
-  const threadRow = await db.prepare(`SELECT id FROM threads WHERE tenant_id='ten_verify' AND domain_id=?1 ORDER BY created_at DESC LIMIT 1`)
-    .bind(domA)
-    .first();
-  if (!threadRow?.id) {
-    throw new Error('Expected ingested contact.eml thread in D1, found none.');
-  }
-
   return {
     tokens,
     seededThreadId: String(threadRow.id),
@@ -234,9 +254,10 @@ async function seedAndIngest(worker) {
   };
 }
 
-async function cmdServe(stateDir, apiPort, appPort) {
-  mkdirSync(stateDir, { recursive: true });
-  const runId = randomBytes(6).toString('hex');
+async function cmdServe(stateDir, apiPort, appPort, runIdArg) {
+  const absStateDir = resolve(stateDir);
+  mkdirSync(absStateDir, { recursive: true });
+  const runId = runIdArg || randomBytes(6).toString('hex');
   const harness = createTestHarness({
     workers: [{
       configPath: resolve(REPO_ROOT, 'wrangler.example.jsonc'),
@@ -265,13 +286,14 @@ async function cmdServe(stateDir, apiPort, appPort) {
     throw err;
   }
 
-  const tokensPath = resolve(stateDir, 'tokens.json');
+  const tokensPath = resolve(absStateDir, 'tokens.json');
   writeFileSync(tokensPath, JSON.stringify(seeded.tokens, null, 2));
   chmodSync(tokensPath, 0o600);
 
   const state = {
     runId,
     pid: process.pid,
+    stateDir: absStateDir,
     scriptPath: SCRIPT_PATH,
     startedAt: new Date().toISOString(),
     apiPort: boundApiPort,
@@ -283,7 +305,7 @@ async function cmdServe(stateDir, apiPort, appPort) {
     disabledThreadId: seeded.disabledThreadId,
     otherTenantThreadId: seeded.otherTenantThreadId,
   };
-  writeFileSync(resolve(stateDir, 'state.json'), JSON.stringify(state, null, 2));
+  writeFileSync(resolve(absStateDir, 'state.json'), JSON.stringify(state, null, 2));
 
   let shuttingDown = false;
   const shutdown = async () => {
@@ -302,12 +324,14 @@ async function cmdServe(stateDir, apiPort, appPort) {
 
 async function cmdLaunch(stateDir, apiPort, appPort) {
   const absStateDir = resolve(stateDir);
-  mkdirSync(absStateDir, { recursive: true });
-  const statePath = resolve(absStateDir, 'state.json');
-  if (existsSync(statePath)) {
-    const existing = JSON.parse(readFileSync(statePath, 'utf8'));
-    if (existing.pid && isPidAlive(existing.pid)) {
-      throw new Error(`State dir ${absStateDir} already has a running harness (pid=${existing.pid}). Run cleanup first.`);
+  if (existsSync(absStateDir)) {
+    const stat = lstatSync(absStateDir);
+    if (!stat.isDirectory()) {
+      throw new Error(`State path ${absStateDir} exists and is not a directory.`);
+    }
+    const existingEntries = readdirSync(absStateDir);
+    if (existingEntries.length > 0) {
+      throw new Error(`State dir ${absStateDir} is not empty (${existingEntries.length} entries); refusing to launch into a non-empty directory.`);
     }
   }
   if (apiPort > 0 && await isPortListening(apiPort)) {
@@ -317,9 +341,12 @@ async function cmdLaunch(stateDir, apiPort, appPort) {
     throw new Error(`APP port ${appPort} is already in use; refusing to borrow an existing service.`);
   }
 
+  mkdirSync(absStateDir, { recursive: true });
+  const statePath = resolve(absStateDir, 'state.json');
+  const runId = randomBytes(6).toString('hex');
   const logPath = resolve(absStateDir, 'server.log');
   writeFileSync(logPath, '');
-  const args = [SCRIPT_PATH, '_serve', '--state-dir', absStateDir];
+  const args = [SCRIPT_PATH, '_serve', '--state-dir', absStateDir, '--run-id', runId];
   if (apiPort > 0) args.push('--api-port', String(apiPort));
   if (appPort > 0) args.push('--app-port', String(appPort));
 
@@ -390,6 +417,9 @@ async function cmdDoctor(stateDir) {
     throw new Error(`No state.json found at ${statePath}. Run launch first.`);
   }
   const state = JSON.parse(readFileSync(statePath, 'utf8'));
+  if (state.stateDir !== absStateDir || !state.runId) {
+    throw new Error(`State file at ${statePath} does not match state-dir ${absStateDir} or lacks runId.`);
+  }
   const checks = [];
 
   const alive = isPidAlive(state.pid);
@@ -397,9 +427,9 @@ async function cmdDoctor(stateDir) {
   if (!alive) throw new Error(`Recorded harness PID ${state.pid} is not running.`);
 
   const cmd = await getProcessCommand(state.pid);
-  const ownedCmd = cmd.includes('verify-harness.mjs') && cmd.includes('_serve');
-  checks.push({ name: 'pid_matches_harness', ok: ownedCmd });
-  if (!ownedCmd) throw new Error(`PID ${state.pid} does not match verify-harness.mjs _serve.`);
+  const ownedCmd = matchesOwnedServeCommand(cmd, absStateDir, state.runId);
+  checks.push({ name: 'pid_matches_harness', ok: ownedCmd, runId: state.runId });
+  if (!ownedCmd) throw new Error(`PID ${state.pid} does not match verify-harness.mjs _serve for runId=${state.runId} and state-dir=${absStateDir}.`);
 
   const apiOwners = await getPortOwnerPids(state.apiPort);
   const appOwners = await getPortOwnerPids(state.appPort);
@@ -483,6 +513,9 @@ async function runCli(apiUrl, token, cliArgs) {
 async function cmdRun(stateDir, evidenceDir, onlyList) {
   const absStateDir = resolve(stateDir);
   const absEvidenceDir = resolve(evidenceDir);
+  if (isPathInside(absStateDir, absEvidenceDir)) {
+    throw new Error(`Evidence dir ${absEvidenceDir} must not be inside or equal to state dir ${absStateDir}.`);
+  }
   mkdirSync(absEvidenceDir, { recursive: true });
 
   const state = JSON.parse(readFileSync(resolve(absStateDir, 'state.json'), 'utf8'));
@@ -490,11 +523,14 @@ async function cmdRun(stateDir, evidenceDir, onlyList) {
 
   const selected = onlyList && onlyList.length ? onlyList : ALL_FEATURES;
   const knownSelected = selected.filter(f => ALL_FEATURES.includes(f));
-  if (knownSelected.length === 0) {
+  const unknownFeatures = selected.filter(f => !ALL_FEATURES.includes(f));
+  if (knownSelected.length === 0 || unknownFeatures.length > 0) {
     const summary = {
       status: 'UNVERIFIED',
-      reason: '0 cases selected or all skipped',
+      runId: state.runId,
+      reason: unknownFeatures.length > 0 ? 'Unknown feature(s) in --only' : '0 cases selected or all skipped',
       requested: selected,
+      unknownFeatures,
       executed: 0,
       passed: 0,
       failed: 0,
@@ -510,11 +546,12 @@ async function cmdRun(stateDir, evidenceDir, onlyList) {
     const started = Date.now();
     try {
       const evidence = await fn();
-      const entry = { feature, status: 'pass', durationMs: Date.now() - started, evidence };
+      const entry = { runId: state.runId, feature, status: 'pass', durationMs: Date.now() - started, evidence };
       results.push(entry);
       writeFileSync(resolve(absEvidenceDir, `${feature}.json`), JSON.stringify(entry, null, 2));
     } catch (err) {
       const entry = {
+        runId: state.runId,
         feature,
         status: 'fail',
         durationMs: Date.now() - started,
@@ -592,6 +629,7 @@ async function cmdRun(stateDir, evidenceDir, onlyList) {
         // Negative checks: bad CLI flag -> exit 2; revoked token -> exit 3 with redacted stderr.
         const badArg = await runCli(state.apiUrl, tokens.reader, ['threads', 'list', '--limit', '999']);
         assert.equal(badArg.exitCode, 2);
+        assert.doesNotMatch(badArg.stderr, /ilk_|Visible request/);
 
         const revoked = await runCli(state.apiUrl, tokens.revoked, ['threads', 'list']);
         assert.equal(revoked.exitCode, 3);
@@ -628,6 +666,13 @@ async function cmdRun(stateDir, evidenceDir, onlyList) {
         assert.equal(claimRes.httpStatus, 200);
         assert.ok(!claimRes.json.result.isError, JSON.stringify(claimRes.json));
         const { fence, version } = claimRes.json.result.structuredContent;
+
+        // Write-then-reread after claim_thread: independent get_thread confirms claimed state & lease owner.
+        const rereadClaim = await mcpCall(state.apiUrl, tokens.reader, 'get_thread', { thread_id: state.seededThreadId });
+        assert.equal(rereadClaim.httpStatus, 200);
+        assert.ok(!rereadClaim.json.result.isError, JSON.stringify(rereadClaim.json));
+        assert.equal(rereadClaim.json.result.structuredContent.thread.state, 'claimed');
+        assert.equal(rereadClaim.json.result.structuredContent.thread.lease?.owner, 'worker');
 
         const followupRes = await mcpCall(state.apiUrl, tokens.worker, 'set_followup', {
           thread_id: state.seededThreadId,
@@ -696,6 +741,7 @@ async function cmdRun(stateDir, evidenceDir, onlyList) {
           return { status: res.status, json: res.headers.get('content-type')?.includes('json') ? await res.json() : null };
         };
 
+        // Positive check 1: domain-scoped reader token (read:<domA>) finds the seeded thread.
         const okRes = await callA2a(state.seededThreadId);
         assert.equal(okRes.status, 200);
         const data = okRes.json.result.message.parts[0].data;
@@ -703,16 +749,28 @@ async function cmdRun(stateDir, evidenceDir, onlyList) {
         assert.equal(data.threadId, state.seededThreadId);
         assert.ok(['triaged', 'needs_approval'].includes(data.state));
 
-        // Negative checks: missing A2A-Version -> -32009; disabled domain & cross-tenant -> found: false; revoked -> 401.
+        // Positive check 2: wildcard reader token (read:*) also finds the seeded active-domain thread.
+        const wildcardOkRes = await callA2a(state.seededThreadId, { 'A2A-Version': '1.0' }, tokens.allDomainsReader);
+        assert.equal(wildcardOkRes.status, 200);
+        const wildcardData = wildcardOkRes.json.result.message.parts[0].data;
+        assert.equal(wildcardData.found, true);
+        assert.equal(wildcardData.threadId, state.seededThreadId);
+        assert.equal(wildcardData.state, data.state);
+
+        // Negative checks:
+        // - missing A2A-Version -> -32009
+        // - disabled domain with read:* token -> found: false (exercises d.status='active' guard)
+        // - cross-tenant thread with read:* token -> found: false (exercises t.tenant_id guard)
+        // - revoked token -> HTTP 401
         const noVer = await callA2a(state.seededThreadId, {});
         assert.equal(noVer.status, 200);
         assert.equal(noVer.json.error.code, -32009);
 
-        const disabledRes = await callA2a(state.disabledThreadId);
+        const disabledRes = await callA2a(state.disabledThreadId, { 'A2A-Version': '1.0' }, tokens.allDomainsReader);
         assert.equal(disabledRes.status, 200);
         assert.equal(disabledRes.json.result.message.parts[0].data.found, false);
 
-        const otherTenantRes = await callA2a(state.otherTenantThreadId);
+        const otherTenantRes = await callA2a(state.otherTenantThreadId, { 'A2A-Version': '1.0' }, tokens.allDomainsReader);
         assert.equal(otherTenantRes.status, 200);
         assert.equal(otherTenantRes.json.result.message.parts[0].data.found, false);
 
@@ -721,6 +779,7 @@ async function cmdRun(stateDir, evidenceDir, onlyList) {
 
         return {
           found: data.found,
+          wildcardFound: wildcardData.found,
           observedState: data.state,
           negativeMissingVersionCode: noVer.json.error.code,
           negativeDisabledDomainFound: disabledRes.json.result.message.parts[0].data.found,
@@ -784,17 +843,19 @@ async function cmdCleanup(stateDir) {
   const absStateDir = resolve(stateDir);
   const statePath = resolve(absStateDir, 'state.json');
   if (!existsSync(statePath)) {
-    console.log(JSON.stringify({ status: 'noop', reason: 'state.json not found', stateDir: absStateDir }));
-    return;
+    throw new Error(`Refusing cleanup: no harness state.json found at ${statePath}.`);
   }
   const state = JSON.parse(readFileSync(statePath, 'utf8'));
+  if (state.stateDir !== absStateDir || !state.runId) {
+    throw new Error(`Refusing cleanup: state.json ownership mismatch (expected stateDir=${absStateDir} with runId).`);
+  }
   const pid = state.pid;
   let stopped = false;
 
   if (pid && isPidAlive(pid)) {
     const cmd = await getProcessCommand(pid);
-    if (!cmd.includes('verify-harness.mjs') || !cmd.includes('_serve')) {
-      throw new Error(`Refusing to kill PID ${pid}: command does not match verify-harness.mjs _serve (${cmd}).`);
+    if (!matchesOwnedServeCommand(cmd, absStateDir, state.runId)) {
+      throw new Error(`Refusing to kill PID ${pid}: command does not match verify-harness.mjs _serve for runId=${state.runId} and state-dir=${absStateDir} (${cmd}).`);
     }
     process.kill(pid, 'SIGTERM');
     const deadline = Date.now() + 10_000;
@@ -828,15 +889,35 @@ async function cmdCleanup(stateDir) {
     throw new Error(`Ports not released after cleanup: apiPort=${state.apiPort} released=${apiReleased}, appPort=${state.appPort} released=${appReleased}`);
   }
 
-  rmSync(absStateDir, { recursive: true, force: true });
-  console.log(JSON.stringify({
-    status: 'cleaned',
+  // Remove only known harness files; never delete unknown/external files.
+  for (const name of KNOWN_STATE_FILES) {
+    const filePath = resolve(absStateDir, name);
+    if (existsSync(filePath) && lstatSync(filePath).isFile()) {
+      unlinkSync(filePath);
+    }
+  }
+  const remaining = readdirSync(absStateDir);
+  let removedStateDir = false;
+  if (remaining.length === 0) {
+    rmdirSync(absStateDir);
+    removedStateDir = true;
+  }
+
+  const output = {
+    status: remaining.length === 0 ? 'cleaned' : 'cleaned_with_preserved_entries',
+    runId: state.runId,
     pid,
     stopped,
     apiPortReleased: apiReleased,
     appPortReleased: appReleased,
-    removedStateDir: absStateDir,
-  }, null, 2));
+    removedStateDir,
+    stateDir: absStateDir,
+    ...(remaining.length > 0 ? { preservedUnexpectedEntries: remaining } : {}),
+  };
+  console.log(JSON.stringify(output, null, 2));
+  if (remaining.length > 0) {
+    process.exit(1);
+  }
 }
 
 async function main() {
@@ -852,6 +933,7 @@ async function main() {
       'evidence-dir': { type: 'string' },
       'api-port': { type: 'string' },
       'app-port': { type: 'string' },
+      'run-id': { type: 'string' },
       only: { type: 'string' },
     },
   });
@@ -862,7 +944,7 @@ async function main() {
   }
 
   if (command === '_serve') {
-    await cmdServe(values['state-dir'], parsePort(values['api-port'], 'api-port'), parsePort(values['app-port'], 'app-port'));
+    await cmdServe(values['state-dir'], parsePort(values['api-port'], 'api-port'), parsePort(values['app-port'], 'app-port'), values['run-id']);
   } else if (command === 'launch') {
     await cmdLaunch(values['state-dir'], parsePort(values['api-port'], 'api-port'), parsePort(values['app-port'], 'app-port'));
   } else if (command === 'doctor') {

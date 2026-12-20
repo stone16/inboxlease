@@ -4,9 +4,9 @@ The A2A v1.0.1 JSON-RPC endpoint (`POST /a2a`) lets an agent with a Reader token
 
 ## Sub-features
 
-- `a2a-status-lookup` returns `found: true` and the live thread state (`triaged` or `needs_approval`) for a scoped active-domain thread.
+- `a2a-status-lookup` returns `found: true` and the live thread state (`triaged` or `needs_approval`) for a domain-scoped Reader token (`read:<domain>`) and a wildcard Reader token (`read:*`) on an active domain.
 - `a2a-version-negative` rejects requests missing `A2A-Version` with JSON-RPC error `-32009`.
-- `a2a-isolation-negative` returns `found: false` for a disabled-domain thread and a cross-tenant thread.
+- `a2a-isolation-negative` uses a wildcard Reader token (`read:*`) to confirm a disabled-domain thread and a cross-tenant thread both return `found: false` (exercising the active-domain and tenant-isolation guards rather than domain-scope filtering).
 - `a2a-auth-negative` returns HTTP `401` for a revoked Bearer token.
 
 ## How to get to it (user POV)
@@ -20,7 +20,7 @@ Preconditions:
 
 - Local `workerd` harness is launched and `doctor` reports `"status": "healthy"`.
 
-- **Run A2A status checks.** Run `node .agents/skills/verify/scripts/verify-harness.mjs run --state-dir "$STATE_DIR" --evidence-dir "$EVIDENCE_DIR" --only a2a-thread-status`. Exit code is `0` and `$EVIDENCE_DIR/a2a-thread-status.json` records `found: true`, `negativeMissingVersionCode: -32009`, `negativeDisabledDomainFound: false`, `negativeOtherTenantFound: false`, and `negativeRevokedStatus: 401`.
+- **Run A2A status checks.** Run `node .agents/skills/verify/scripts/verify-harness.mjs run --state-dir "$STATE_DIR" --evidence-dir "$EVIDENCE_DIR" --only a2a-thread-status`. Exit code is `0` and `$EVIDENCE_DIR/a2a-thread-status.json` records `found: true`, `wildcardFound: true`, `negativeMissingVersionCode: -32009`, `negativeDisabledDomainFound: false`, `negativeOtherTenantFound: false`, and `negativeRevokedStatus: 401`.
 - **Inspect proof.** Run `cat "$EVIDENCE_DIR/a2a-thread-status.json"`. The file confirms `"status": "pass"` across both positive and negative checks.
 
 ## Gotchas

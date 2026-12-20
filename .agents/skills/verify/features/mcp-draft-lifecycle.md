@@ -5,7 +5,7 @@ A Worker-scoped MCP agent claims a triaged thread, records follow-up metadata, a
 ## Sub-features
 
 - `mcp-scope-negative` confirms a Reader token calling `claim_thread` receives `isError: true` with `NOT_FOUND` (anti-enumeration) and an OTP-only token calling `list_threads` receives `SCOPE_DENIED`.
-- `mcp-claim-and-followup` claims the seeded thread with a Worker token (`claim_thread`) and updates `stage` and `next_action` (`set_followup`).
+- `mcp-claim-and-followup` claims the seeded thread with a Worker token (`claim_thread`), confirms `state === "claimed"` and `lease.owner === "worker"` via an independent `get_thread` re-read, and updates `stage` and `next_action` (`set_followup`).
 - `mcp-submit-held-draft` submits a synthetic reply (`submit_reply`) that transitions the thread to `needs_approval` with outbound status `held`.
 - `mcp-write-then-reread` reads the thread back via an independent `get_thread` call using the Reader token and confirms `state === "needs_approval"`, `outbound[0].status === "held"`, and persisted follow-up fields.
 

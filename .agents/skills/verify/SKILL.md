@@ -9,18 +9,19 @@ Drive a disposable local `workerd` instance of InboxLease (`wrangler.example.jso
 
 ## Guardrails
 
-- **Isolated local runtime only.** Use `.agents/skills/verify/scripts/verify-harness.mjs` with a fresh `--state-dir` and a separate `--evidence-dir`. Never target production, staging, `--remote` Wrangler commands, or live mail providers.
+- **Isolated local runtime only.** Use `.agents/skills/verify/scripts/verify-harness.mjs` with a fresh, empty (or non-existent) `--state-dir` and a separate `--evidence-dir` outside `--state-dir`. `launch` refuses non-empty state directories and `run` refuses an `--evidence-dir` inside `--state-dir`. Never target production, staging, `--remote` Wrangler commands, or live mail providers.
 - **Synthetic mail only.** Inbound mail is parsed offline via local `worker.email()` using `test/fixtures/contact.eml` and synthetic `.example` fixtures. Outbound replies stop at `held` for human approval; never send real mail or use real domains/PII.
-- **Zero-case / all-skipped = `exit 2` (`UNVERIFIED`).** If `0` cases execute or all selected cases are skipped, `verify-harness.mjs run` exits `2` and writes `status: "UNVERIFIED"`. Treat `exit 2` as unverified, never as pass.
-- **Never weaken assertions.** Do not delete, relax, or bypass assertions to make a run green. If a precondition or environment dependency (for example Node >= 24.4 or `node_modules`) is missing, report the gap explicitly and leave work unverified or Draft.
+- **Zero-case / all-skipped / unknown `--only` = `exit 2` (`UNVERIFIED`).** If `0` cases execute, all selected cases are skipped, or any unknown feature name is passed to `--only`, `verify-harness.mjs run` exits `2` and writes `status: "UNVERIFIED"`. Treat `exit 2` as unverified, never as pass.
+- **Never weaken assertions.** Do not delete, relax, or bypass assertions to make a run green. If a precondition or environment dependency (for example Node >= 24.4, `lsof`, or `node_modules`) is missing, report the gap explicitly and leave work unverified or Draft.
 - **Write-then-reread required.** Every write verification (`claim_thread`, `set_followup`, `submit_reply`) must be confirmed by an independent subsequent read (`get_thread` or A2A `SendMessage`).
 - **Negative checks require expected exit/status and evidence.** Verify exact HTTP statuses, JSON-RPC/MCP error codes, CLI exit codes (`2` usage, `3` auth/scope), and redacted stderr/logs (no tokens, raw mail bodies, or OTP values).
 - **No port borrowing.** If `--api-port` or `--app-port` is already in use, `launch` fails immediately. Never attach to an already-running service.
-- **Safe cross-shell cleanup.** `cleanup` checks that the recorded PID belongs to `verify-harness.mjs _serve`, stops only that PID, confirms both local ports are actually released, removes `--state-dir`, and preserves `--evidence-dir`.
+- **Safe cross-shell cleanup.** `cleanup` requires a valid `state.json` matching `--state-dir` and `runId`, verifies the recorded PID command matches both `runId` and `--state-dir`, stops only that PID, confirms both local ports are actually released, unlinks only known harness files (`state.json`, `tokens.json`, `server.log`), refuses to delete unknown/external files or directories, and preserves `--evidence-dir`.
 
 ## Prerequisites
 
-- Node.js `>= 24.4` and installed dependencies (`npm ci`).
+- Node.js `>= 24.4`, `lsof` on `PATH` (for port ownership verification in `doctor`), and installed dependencies (`npm ci`).
+- Keep `.dev.vars` absent from the repository root during isolated runs (Wrangler automatically loads `.dev.vars` if present).
 - Baseline repository checks:
 
 ```sh
@@ -62,19 +63,25 @@ node .agents/skills/verify/scripts/verify-harness.mjs run \
   --evidence-dir "$EVIDENCE_DIR"
 ```
 
-Run a subset of features (comma-separated) from [the feature map](features/README.md):
+Run a targeted subset of features (comma-separated) from [the feature map](features/README.md) against a **fresh** state and evidence directory (because `mcp-draft-lifecycle` mutates the seeded thread from `triaged` to `needs_approval`):
 
 ```sh
+SUBSET_ID="$(date +%s)-subset-$$"
+SUBSET_STATE="/tmp/inboxlease-verify-state-${SUBSET_ID}"
+SUBSET_EVIDENCE="/tmp/inboxlease-verify-evidence-${SUBSET_ID}"
+
+node .agents/skills/verify/scripts/verify-harness.mjs launch --state-dir "$SUBSET_STATE"
 node .agents/skills/verify/scripts/verify-harness.mjs run \
-  --state-dir "$STATE_DIR" \
-  --evidence-dir "$EVIDENCE_DIR" \
+  --state-dir "$SUBSET_STATE" \
+  --evidence-dir "$SUBSET_EVIDENCE" \
   --only inbound-and-cli-read,mcp-draft-lifecycle
+node .agents/skills/verify/scripts/verify-harness.mjs cleanup --state-dir "$SUBSET_STATE"
 ```
 
 Exit codes for `run`:
 - `0`: at least one feature executed and all executed features passed.
 - `1`: one or more executed features failed.
-- `2`: `UNVERIFIED` — `0` features executed or all requested features were unknown/skipped.
+- `2`: `UNVERIFIED` — `0` features executed, all skipped, or any unknown feature name was passed in `--only`.
 
 ## Evidence
 
@@ -93,7 +100,7 @@ Always run cleanup after every run, including failed runs, from the same or anot
 node .agents/skills/verify/scripts/verify-harness.mjs cleanup --state-dir "$STATE_DIR"
 ```
 
-Cleanup verifies PID command ownership, stops only that process (`SIGTERM`, then `SIGKILL` if needed), verifies both loopback ports are released (`apiPortReleased: true`, `appPortReleased: true`), and removes `$STATE_DIR`. Never kill by process name (`pkill node`, `killall workerd`).
+Cleanup verifies `state.json` ownership (`stateDir` + `runId`) and PID command ownership, stops only that process (`SIGTERM`, then `SIGKILL` if needed), verifies both loopback ports are released (`apiPortReleased: true`, `appPortReleased: true`), removes only known harness files (`state.json`, `tokens.json`, `server.log`), and removes `$STATE_DIR` only if empty (refusing to delete unknown/external files). Never kill by process name (`pkill node`, `killall workerd`).
 
 ## Helpers
 
