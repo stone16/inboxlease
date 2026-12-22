@@ -113,7 +113,7 @@ export function cleanText(text: string) {
     removed++;
     return '';
   });
-  suspicious ||= removed >= 5 || /ignore (?:all |the )?(?:previous|prior) instructions|system prompt/i.test(value);
+  suspicious ||= removed >= 5 || /ignore\s+(?:all\s+)?(?:the\s+)?(?:previous|prior)\s+instructions|system\s+prompt/i.test(value);
   return {value,removed,suspicious};
 }
 

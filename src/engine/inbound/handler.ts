@@ -3,7 +3,7 @@ import PostalMime from 'postal-mime';
 import { recordInbound } from '../../core/state';
 import { subjectKey } from '../../core/policy';
 import { checkInbound } from '../../core/quota';
-import { HEADER_BYTES, MAIL_MAX_BYTES, PARSE_MAX_BYTES, cleanSubject, detectOtp, hex, id, mailbox, sha256, truncate } from '../../shared/safety';
+import { HEADER_BYTES, MAIL_MAX_BYTES, PARSE_MAX_BYTES, cleanSubject, cleanText, detectOtp, hex, id, mailbox, sha256, truncate } from '../../shared/safety';
 import type { Env } from '../../shared/tenancy';
 import { cleanBody } from './clean';
 import { authentication, automated } from './entities';
@@ -101,12 +101,14 @@ export async function inbound(message: Pick<ForwardableEmailMessage,'to'|'from'|
   const auto = automated(message.headers,message.from.toLowerCase()) || !counterparty;
   const contacted=await db.prepare("SELECT id FROM outbound WHERE tenant_id=? AND domain_id=? AND to_addr=? AND status='sent' LIMIT 1")
     .bind(tenant,domain.id,counterparty).first();
+  const parts = otp ? [] : (parsed?.attachments ?? []).slice(0,50);
+  const names = parts.map(item => cleanText(item.filename ?? ''));
   const flags = [
     ...(!contacted ? ['first_contact'] : []),
     ...(parsed?.attachments.length ? ['has_attachment'] : []),
     ...(auto ? ['automated_sender'] : []), ...(mismatch ? ['reply_to_mismatch'] : []),
     ...(auth.dmarc==='fail' ? ['spoof_suspect'] : []),
-    ...(header.suspicious || body.suspicious || !sender ? ['suspected_injection'] : []),
+    ...(header.suspicious || body.suspicious || names.some(name => name.suspicious) || !sender ? ['suspected_injection'] : []),
     ...(large ? ['oversize'] : parseStatus==='failed' ? ['parse_failed'] : []),
   ];
   const tainted = flags.some(flag => ['reply_to_mismatch','spoof_suspect','suspected_injection'].includes(flag));
@@ -120,8 +122,8 @@ export async function inbound(message: Pick<ForwardableEmailMessage,'to'|'from'|
     [...refs,...(irt ? [irt] : [])]);
   const addresses = (items: {address?: string}[] | undefined) =>
     JSON.stringify((items ?? []).slice(0,50).map(item => mailbox(item.address ?? '')).filter(Boolean));
-  const attachments = otp ? [] : (parsed?.attachments ?? []).slice(0,50).map((item,index) => ({
-    name:truncate(item.filename ?? '',256),
+  const attachments = parts.map((item,index) => ({
+    name:truncate(names[index].value,256),
     content_type:/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(item.mimeType) ? item.mimeType : 'application/octet-stream',
     size: typeof item.content==='string' ? item.content.length : item.content.byteLength,
     ...(item.related || item.disposition==='inline' ? {inline:true} : {}),
