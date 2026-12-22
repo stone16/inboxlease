@@ -745,7 +745,8 @@ it('requires a valid login challenge before sending and scopes the widget CSP to
   let verify:()=>Response=()=>Response.json(valid);
   const siteverify=vi.fn(async (url:string,options:RequestInit)=>{
     expect(url).toBe('https://challenges.cloudflare.com/turnstile/v0/siteverify');
-    expect(options.redirect).toBe('error');
+    // The mock skips the runtime's own check of the options. Building the request runs it.
+    expect(new Request(url,options).redirect).toBe('manual');
     expect(String(options.body)).toBe('secret=synthetic-secret&response=synthetic-token');
     return verify();
   });
@@ -761,6 +762,8 @@ it('requires a valid login challenge before sending and scopes the widget CSP to
     }
     verify=()=>{throw new Error('Synthetic Siteverify outage');};
     expect((await browser.hit('/auth/login',fields,headers)).status).toBe(403);
+    verify=()=>new Response(null,{status:302,headers:{Location:'https://foreign.example'}});
+    expect((await browser.hit('/auth/login',fields,headers)).status).toBe(403);
     expect(sends).toHaveLength(0);
     verify=()=>Response.json(valid);
     const posted=await browser.hit('/auth/login',fields,headers);
@@ -770,7 +773,7 @@ it('requires a valid login challenge before sending and scopes the widget CSP to
     const link=new URL(sends[0].text.split(' ').at(-1)!);
     expect((await browser.hit(link.pathname+link.search)).status).toBe(200);
     expect((await new Browser(config).hit(link.pathname+link.search)).status).toBe(404);
-    expect(siteverify).toHaveBeenCalledTimes(5);
+    expect(siteverify).toHaveBeenCalledTimes(6);
   } finally {vi.unstubAllGlobals();}
 });
 
