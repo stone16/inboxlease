@@ -14,5 +14,18 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - name: Run verify-harness
+        shell: bash
+        run: |
+          harness=.agents/skills/verify/scripts/verify-harness.mjs
+          root=$(mktemp -d)
+          state="$root/state"
+          node "$harness" launch --state-dir "$state"
+          trap 'node "$harness" cleanup --state-dir "$state"' EXIT
+          node "$harness" doctor --state-dir "$state"
+          node "$harness" run --state-dir "$state" --evidence-dir "$root/evidence"
+          trap - EXIT
+          node "$harness" cleanup --state-dir "$state"
+          cat "$root/evidence/summary.json"
       - run: npx wrangler deploy --dry-run --config wrangler.example.jsonc
       - run: npm pack --dry-run
