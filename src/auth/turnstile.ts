@@ -23,8 +23,9 @@ export async function verifyLoginChallenge(env:Env,form:URLSearchParams) {
   const signal=AbortSignal.timeout(5_000);
   let response:Response|undefined;
   try {
+    // Workers reject redirect:'error' before sending, unless the compatibility date is 2026-12-22 or later.
     response=await fetch(turnstileOrigin+'/turnstile/v0/siteverify',{
-      method:'POST',redirect:'error',signal,
+      method:'POST',redirect:'manual',signal,
       body:new URLSearchParams({secret:env.TURNSTILE_SECRET_KEY!,response:token}),
     });
     const result=await response.json<{success?:boolean;hostname?:string;action?:string;'error-codes'?:unknown}>();
