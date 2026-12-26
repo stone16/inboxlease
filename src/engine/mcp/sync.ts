@@ -93,5 +93,6 @@ export async function recordExternal(db:D1Database,p:Principal,input:Input) {
   }
   const replay=await previous();
   if (replay) return replay;
-  throw new ToolError('SYNC_CONFLICT',{},true);
+  // A tenant-wide key may belong to another domain. Never expose its owner or loop on retries.
+  throw new ToolError('SYNC_CONFLICT');
 }

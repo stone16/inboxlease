@@ -27,6 +27,9 @@ export async function claim(db: D1Database, p: Principal, thread: string, second
   if (row.state === 'claimed' && (row.lease_until ?? 0) >= row.now) {
     throw new ToolError('LEASE_CONFLICT',{owner:row.lease_owner,lease_until:row.lease_until},true);
   }
+  const pending=await db.prepare(`SELECT id AS outbound_id,status FROM outbound
+    WHERE tenant_id=? AND thread_id=? AND status IN ('held','unknown')`).bind(p.tenantId,thread).first();
+  if (pending) throw new ToolError('OUTBOUND_IN_FLIGHT',pending);
   if (!['triaged','waiting_reply','claimed'].includes(row.state)) throw new ToolError('INVALID_STATE',{state:row.state});
   throw new ToolError('QUOTA_EXCEEDED',{metric:'leases'},true);
 }
@@ -443,9 +446,7 @@ export async function decideOutbound(db:D1Database, human:{tenantId:string;userI
       SELECT ?1,o.tenant_id,unixepoch(),?2,?3,o.domain_id,o.thread_id,o.id FROM outbound o
       JOIN threads t ON t.tenant_id=o.tenant_id AND t.domain_id=o.domain_id AND t.id=o.thread_id
       WHERE o.tenant_id=?4 AND o.id=?5 AND o.version=?6 AND o.status=?7
-      AND (t.state IN ('needs_approval','waiting_reply') OR (t.state='triaged' AND EXISTS(
-        SELECT 1 FROM messages m WHERE m.tenant_id=?4 AND m.thread_id=t.id AND m.source='external_gmail'
-          AND m.received_at=t.last_inbound_at)))
+      AND t.state IN ('needs_approval','waiting_reply')
       AND (?8<>'approve' OR ?9=1 OR NOT EXISTS(SELECT 1 FROM json_each(o.policy_reasons) WHERE value='NEW_INBOUND'))`)
       .bind(receipt,actor,'outbound.'+input.decision,human.tenantId,input.id,input.version,previous,input.decision,+!!input.reviewedInbound),
     db.prepare(`UPDATE threads SET state=CASE
@@ -584,6 +585,7 @@ export async function appendExternal(db:D1Database,m:SyncMail) {
         .bind(...key,at,actor),
     );
   } else {
+    const review=`EXISTS(SELECT 1 FROM outbound WHERE tenant_id=?1 AND thread_id=?3 AND status IN ('held','unknown'))`;
     statements.push(
       db.prepare(`INSERT INTO messages(id,tenant_id,domain_id,thread_id,source,external_ref,rfc_message_id,in_reply_to,
         references_hdr,from_addr,to_addrs,subject,received_at,raw_key,raw_purged,raw_sha256,size_bytes,body_text,body_truncated,parse_status)
@@ -592,9 +594,10 @@ export async function appendExternal(db:D1Database,m:SyncMail) {
           m.hash,byteLength(m.body),m.body,+m.truncated),
       holdForInbound(db,tenant,thread,target),
       db.prepare(`UPDATE threads SET last_inbound_at=max(coalesce(last_inbound_at,0),?4),last_actor='system',
-        state=CASE WHEN ?4>coalesce(last_outbound_at,0) THEN 'triaged' ELSE state END,
-        lease_owner=CASE WHEN ?4<=coalesce(last_outbound_at,0) THEN lease_owner END,
-        lease_until=CASE WHEN ?4<=coalesce(last_outbound_at,0) THEN lease_until END,
+        state=CASE WHEN ${review} THEN 'needs_approval'
+          WHEN ?4>coalesce(last_outbound_at,0) THEN 'triaged' ELSE state END,
+        lease_owner=CASE WHEN ?4<=coalesce(last_outbound_at,0) AND NOT ${review} THEN lease_owner END,
+        lease_until=CASE WHEN ?4<=coalesce(last_outbound_at,0) AND NOT ${review} THEN lease_until END,
         tainted=max(tainted,?5),updated_at=unixepoch(),version=version+1 WHERE tenant_id=?1 AND id=?3 AND ${credential}`)
         .bind(...key,at,+m.tainted),
     );

@@ -10,7 +10,7 @@ export async function usage(db:D1Database,tenant:string) {
     (SELECT count(*) FROM domains WHERE tenant_id=?1 AND status='active') domains,
     (SELECT count(*) FROM threads WHERE tenant_id=?1 AND state='claimed' AND lease_until>=unixepoch()) leases,
     ${outboundCount('?1','?2')} outbound,
-    (SELECT count(*) FROM messages WHERE tenant_id=?1 AND received_at>=?2) inbound,
+    (SELECT count(*) FROM messages WHERE tenant_id=?1 AND source='cf_inbound' AND received_at>=?2) inbound,
     (SELECT count(*) FROM tokens WHERE tenant_id=?1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>unixepoch())) tokens,
     (SELECT count(*) FROM webhooks WHERE tenant_id=?1 AND active=1) webhooks`).bind(tenant,limits.month).first<Record<string,number>>();
   const cells=[['Domains',row?.domains,limits.domains],['Leases',row?.leases,limits.leases],['Outbound/month',row?.outbound,limits.outboundMonth],

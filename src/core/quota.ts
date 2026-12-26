@@ -27,12 +27,12 @@ export class InboundThrottled extends Error {
 export async function checkInbound(db: D1Database, tenantId: string, domainId: string, size: number, elevatedTenants?: string) {
   const limits = await tenantLimits(db, tenantId);
   const stats = await db.prepare(`SELECT
-    (SELECT count(*) FROM messages WHERE tenant_id=?1 AND domain_id=?2 AND received_at>unixepoch()-600) AS dn,
-    (SELECT total(size_bytes) FROM messages WHERE tenant_id=?1 AND domain_id=?2 AND received_at>unixepoch()-600) AS db,
-    (SELECT count(*) FROM messages WHERE tenant_id=?1 AND received_at>unixepoch()-600) AS tn,
-    (SELECT total(size_bytes) FROM messages WHERE tenant_id=?1 AND received_at>unixepoch()-600) AS tb,
+    (SELECT count(*) FROM messages WHERE tenant_id=?1 AND source='cf_inbound' AND domain_id=?2 AND received_at>unixepoch()-600) AS dn,
+    (SELECT total(size_bytes) FROM messages WHERE tenant_id=?1 AND source='cf_inbound' AND domain_id=?2 AND received_at>unixepoch()-600) AS db,
+    (SELECT count(*) FROM messages WHERE tenant_id=?1 AND source='cf_inbound' AND received_at>unixepoch()-600) AS tn,
+    (SELECT total(size_bytes) FROM messages WHERE tenant_id=?1 AND source='cf_inbound' AND received_at>unixepoch()-600) AS tb,
     CASE WHEN ?3 IS NULL THEN 0 ELSE
-      (SELECT count(*) FROM messages WHERE tenant_id=?1 AND received_at>=?4) END AS mn`)
+      (SELECT count(*) FROM messages WHERE tenant_id=?1 AND source='cf_inbound' AND received_at>=?4) END AS mn`)
     .bind(tenantId, domainId, limits.inboundMonth, limits.month)
     .first<{dn: number; db: number; tn: number; tb: number; mn: number}>();
   if (!stats) throw new Error('Inbound counts unavailable');
