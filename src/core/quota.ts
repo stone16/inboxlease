@@ -3,6 +3,9 @@ import { ToolError } from '../shared/tenancy';
 import type { EventType } from './outbox';
 import { effectivePlan, plans, type BillingPlan } from '../billing/provider';
 
+export const outboundCount = (tenant:string, since:string) =>
+  `(SELECT count(*) FROM outbound WHERE tenant_id=${tenant} AND created_at>=${since} AND transport='worker_email' AND status NOT IN ('rejected','cancelled'))`;
+
 export async function tenantLimits(db: D1Database, tenantId: string) {
   const row = await db.prepare(`SELECT plan, plan_status, current_period_end, unixepoch() AS now,
     unixepoch('now','start of day') AS day, unixepoch('now','start of month') AS month FROM tenants WHERE id=?`)

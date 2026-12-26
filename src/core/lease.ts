@@ -1,6 +1,9 @@
 import { domainIds, type Principal } from '../shared/tenancy';
 
-export function threadGuard(action: string) {
+export const threadStates=['triaged','claimed','needs_approval','waiting_reply','resolved','ignored'] as const;
+
+// The action-specific domain list is bound by threadKey at ?3.
+export function threadGuard() {
   return `t.id=?1 AND t.tenant_id=?2 AND EXISTS (
     SELECT 1 FROM domains d WHERE d.id=t.domain_id AND d.tenant_id=t.tenant_id AND d.status='active')
     AND EXISTS (SELECT 1 FROM json_each(?3) WHERE value IN ('*',t.domain_id))`;
@@ -27,6 +30,6 @@ export interface Thread extends Followup {
 
 export function findThread(db: D1Database, principal: Principal, threadId: string, action = 'draft') {
   return db.prepare(`SELECT t.*,d.name AS domain,unixepoch() AS now FROM threads t
-    JOIN domains d ON d.tenant_id=t.tenant_id AND d.id=t.domain_id WHERE ${threadGuard(action)}`)
+    JOIN domains d ON d.tenant_id=t.tenant_id AND d.id=t.domain_id WHERE ${threadGuard()}`)
     .bind(...threadKey(principal, threadId, action)).first<Thread>();
 }

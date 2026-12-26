@@ -27,10 +27,9 @@ const base:Env={DB:db,MAIL:bindings.MAIL,API_HOST:'api.mail-gw.example.net',APP_
 beforeEach(async()=>{
   sends.length=0;
   await applyD1Migrations(db,bindings.MIGRATIONS);
-  for (const table of ['deliveries','webhooks','otp_codes','audit_log','outbound','messages','threads','tokens','domains','memberships','sessions','users','login_tokens','tenants']) {
-    await db.prepare('DELETE FROM '+table).run();
-  }
+  const tables=['deliveries','webhooks','otp_codes','audit_log','thread_external_refs','outbound','messages','threads','tokens','domains','memberships','sessions','users','login_tokens','tenants'];
   await db.batch([
+    ...tables.map(table=>db.prepare('DELETE FROM '+table)),
     db.prepare("INSERT INTO tenants(id,slug,plan,created_at) VALUES ('ten_a','shop-a','self_hosted',0),('ten_b','shop-b','self_hosted',0)"),
     db.prepare("INSERT INTO domains(id,tenant_id,name,status,created_at,updated_at) VALUES (?,'ten_a','shop-a.example','active',0,0), (?,'ten_b','shop-b.example','active',0,0)").bind(domA,domB),
     db.prepare("INSERT INTO users(id,email,created_at) VALUES ('usr_a',?,0),('usr_bad',?,0)").bind(owner,hosted),
