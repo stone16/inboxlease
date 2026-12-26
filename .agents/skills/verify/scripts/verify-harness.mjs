@@ -577,7 +577,11 @@ async function cmdRun(stateDir, evidenceDir, onlyList) {
         const mcpSchemaRes = await fetch(`${state.appUrl}/docs/mcp-schema.json`);
         assert.equal(mcpSchemaRes.status, 200);
         const mcpSchema = await mcpSchemaRes.json();
-        assert.equal(mcpSchema.tools.length, 8);
+        assert.deepEqual(mcpSchema.tools.map(tool => tool.name).sort(), [
+          'claim_thread', 'get_otp', 'get_thread', 'list_threads', 'reconcile_thread_state',
+          'record_external_inbound', 'record_external_outbound', 'release_thread', 'resolve_thread',
+          'set_followup', 'submit_reply',
+        ]);
 
         const a2aSchemaRes = await fetch(`${state.appUrl}/docs/a2a-schema.json`);
         assert.equal(a2aSchemaRes.status, 200);
