@@ -53,7 +53,7 @@ LLM teams already run this split. Portkey and Langfuse sit between an applicatio
 
 **Shipped**
 
-- Token issuance accepts only `read`, `draft` and `otp` scopes ([`quota.ts`](../src/core/quota.ts)). The console offers Reader, Worker and OTP reader presets and no direct-send option ([`agents.ts`](../src/console/agents.ts)).
+- Token issuance accepts only `read`, `draft`, `sync` and `otp` scopes ([`quota.ts`](../src/core/quota.ts)). The console offers Reader, Worker, Syncer and OTP reader presets and no direct-send option ([`agents.ts`](../src/console/agents.ts)).
 - `submit_reply` stores every agent draft as `held` with the reason `AUTO_SEND_OFF`. It adds `FIRST_CONTACT`, `TAINTED`, `AUTOMATED_SENDER` and `CODE_LIKE` when they apply ([`policy.ts`](../src/core/policy.ts), [`state.ts`](../src/core/state.ts)).
 - The agent supplies only the body. Core takes the sender, recipient and subject from the thread.
 - An approver can approve the original, approve an edit or reject with a reason. If new mail lands on the thread after approval and before dispatch, the reply returns to review.
@@ -71,7 +71,7 @@ Tests: `approves, edits, rejects and reconciles unknown sends through the queue`
 
 **Shipped**
 
-- A scope pairs an action with one domain ID, or with `*` (**All domains** in the console), for example `read:<domain ID>` or `draft:*`. `*` covers every active domain in the workspace, including domains activated later. Each MCP tool call checks the workspace, the action and that the domain is still active; tool discovery lists all eight tools to every token. Disabling a domain removes agent access to it ([`lease.ts`](../src/core/lease.ts), [`tools.ts`](../src/engine/mcp/tools.ts)).
+- A scope pairs an action with one domain ID, or with `*` (**All domains** in the console), for example `read:<domain ID>` or `draft:*`. `*` covers every active domain in the workspace, including domains activated later. Each MCP tool call checks the workspace, the action and that the domain is still active; tool discovery lists all tools to every token. Disabling a domain removes agent access to it ([`lease.ts`](../src/core/lease.ts), [`tools.ts`](../src/engine/mcp/tools.ts)).
 - Revoking a token under **Settings → API keys** takes effect on the next request. Tokens expire 90 days after issue. Core stores only a SHA-256 digest of the secret and shows the secret once ([`bearer.ts`](../src/auth/bearer.ts), [`agents.ts`](../src/console/agents.ts)).
 - `claim_thread` grants a thread lease of 60 to 900 seconds (default 300) with a fence number. A draft is accepted only with a live lease, the current fence and the current thread version. Expired leases are recovered by the scheduler and recorded in the audit log ([`state.ts`](../src/core/state.ts)).
 - Agents never hold provider credentials. Core sends through the Worker's `EMAIL` binding, which a bearer token cannot reach. Each webhook gets its own signing secret, derived from a Worker secret that agents never see.
@@ -86,7 +86,7 @@ Tests: `issues read-only tokens across selected domains and rejects expired or r
 
 **Shipped**
 
-- MCP over Streamable HTTP with eight tools. Schemas are published at `/docs/mcp-schema.json` ([agent guide](agents.md)).
+- MCP over Streamable HTTP with eleven tools. Schemas are published at `/docs/mcp-schema.json` ([agent guide](agents.md)).
 - One live lease per thread. A second claimer gets `LEASE_CONFLICT` and a stale fence gets `LEASE_LOST`. `submit_reply` takes an idempotency key: a replay returns the first result, and a changed body under the same key returns `IDEMPOTENCY_MISMATCH`. A thread can have one outbound reply in flight.
 - OTP: for a message up to 2 MiB, intake detects a code or sign-in link and writes the raw message under a tenant-scoped ephemeral prefix. The stored subject and body are placeholders, so thread reads do not return a detected code. `get_otp` needs a separate `otp` scope and claims the newest match for one agent, which can read it again for 60 seconds. Codes expire ten minutes after receipt and the scheduler purges them ([`otp.ts`](../src/engine/inbound/otp.ts), [`handler.ts`](../src/engine/inbound/handler.ts)).
 
@@ -95,7 +95,7 @@ Test: `isolates OTP before archive, makes it single-consumer and physically purg
 **Partial**
 
 - A2A 1.0 JSON-RPC with an Agent Card covers one skill: a read-only status lookup for a known thread. The lookup creates no tasks, so `ListTasks` succeeds with an empty page. `GetTask`, `CancelTask` and a `SendMessage` that targets a task return `-32001`. Streaming, task subscriptions and the extended card return `-32004`, and the four push-notification configuration methods return `-32003`. Drafting stays on MCP ([`server.ts`](../src/engine/a2a/server.ts), [A2A contract](agents.md#a2a-thread-status)).
-- Thread grouping first matches `In-Reply-To` and `References` against stored messages, with no age limit. Without a header match, it falls back to the same address pair and normalized subject on a thread updated in the last 60 days ([`thread.ts`](../src/engine/inbound/thread.ts)). A new conversation that reuses a subject can join a recent thread. A reply without matching reply headers starts a new thread if its subject changed or the old thread has not been updated for 60 days.
+- Thread grouping first matches `In-Reply-To` and `References` against inbound and sent message IDs, with no age limit. Without a header match, it falls back to the same address pair and normalized subject on a thread updated in the last 60 days ([`thread.ts`](../src/engine/inbound/thread.ts)). A new conversation that reuses a subject can join a recent thread. A reply without matching reply headers starts a new thread if its subject changed or the old thread has not been updated for 60 days.
 - OTP detection depends on keywords such as "verification code" or "one-time". A code sent without those words arrives as normal mail. Messages over 2 MiB skip detection, so thread reads return their subject even when it contains a code.
 
 ### 4. Audit and tenant isolation

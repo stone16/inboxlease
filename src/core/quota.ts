@@ -68,7 +68,8 @@ export async function activateDomain(db:D1Database,tenantId:string,id:string,nam
 export async function insertToken(db:D1Database,tenantId:string,token:{
   id:string;agent:string;hash:string;scopes:string[];expiresAt:number|null;
 }) {
-  if (!token.scopes.length || token.scopes.some(scope=>!/^(?:read|draft|otp):(?:\*|dom_[0-9A-Z]{26})$/.test(scope))) {
+  if (!token.scopes.length || (token.scopes.some(s=>s.startsWith('otp:')) && token.scopes.some(s=>s.startsWith('sync:'))) ||
+       token.scopes.some(scope=>!/^(?:read|draft|sync|otp):(?:\*|dom_[0-9A-Z]{26})$/.test(scope))) {
     throw new ToolError('INVALID_SCOPE');
   }
   const limits=await tenantLimits(db,tenantId);

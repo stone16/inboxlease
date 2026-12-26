@@ -26,7 +26,7 @@ export async function agentAction(env:Env,member:Member,form:URLSearchParams) {
       const preset=form.get('preset');
       const explicit=form.getAll('scope');
       const actions=preset==='reader' ? ['read']
-        : explicit.length ? explicit : preset==='otp' ? ['otp'] : preset==='worker' ? ['read','draft'] : [];
+        : explicit.length ? explicit : preset==='otp' ? ['otp'] : preset==='syncer' ? ['read','sync'] : preset==='worker' ? ['read','draft'] : [];
       const scopes=domains.flatMap(domain=>actions.map(action=>action+':'+domain));
       const token=id('tok');
       const secret=randomToken();
@@ -78,7 +78,7 @@ export async function agents(env:Env,member:Member,csrf:string,secret?:{label:st
     <section><h2>Issue a scoped token</h2>
       ${domains.results.length===0 ? html`<p>No active mail domain. <a href="/t/${member.slug}/console/domains">Open Domains</a></p>` : ''}
       <form class="agent-form" method="post" action="${base}">${csrfField(csrf)}<fieldset class="token-fields" ${domains.results.length===0 ? html`disabled` : ''}><legend class="sr-only">Token settings</legend><label>Agent <input name="agent" pattern="[a-zA-Z0-9_\\-]{1,48}" required maxlength="48"></label>
-      ${domain}<label>Preset <select name="preset"><option value="worker">Worker (read + draft)</option><option value="reader">Reader (read only)</option><option value="otp">OTP reader</option></select></label>
+      ${domain}<label>Preset <select name="preset"><option value="worker">Worker (read + draft)</option><option value="reader">Reader (read only)</option><option value="syncer">Syncer (read + sync)</option><option value="otp">OTP reader</option></select></label>
       <button class="primary" name="action" value="issue">Issue token</button></fieldset></form>
       <p>No direct-send scope. Agent replies require Review. OTP uses a separate preset.</p></section>
     <section><h2>Issued tokens</h2>

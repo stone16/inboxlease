@@ -13,6 +13,7 @@ export async function claim(db: D1Database, p: Principal, thread: string, second
     WHERE ${threadGuard('draft')} AND (
       (?6 IS NOT NULL AND t.state='claimed' AND t.lease_owner=?4 AND t.fence=?6 AND t.lease_until>=unixepoch())
       OR (?6 IS NULL AND (t.state IN ('triaged','waiting_reply') OR (t.state='claimed' AND t.lease_until<unixepoch()))
+        AND NOT EXISTS(SELECT 1 FROM outbound WHERE tenant_id=?2 AND thread_id=?1 AND status IN ('held','unknown'))
         AND (?7 IS NULL OR (SELECT count(*) FROM threads WHERE tenant_id=?2 AND state='claimed'
           AND lease_until>=unixepoch())<?7)))
     RETURNING fence,lease_until,version`).bind(...threadKey(p,thread),p.agent,seconds,fence ?? null,limits.leases).first();
@@ -64,7 +65,7 @@ export async function submitReply(db: D1Database, p: Principal, input: {
   const hash = await sha256(JSON.stringify([input.thread_id,input.fence,input.based_on_version,input.body_text]));
   const previous = async () => {
     const existing = await db.prepare(`SELECT id,thread_id,domain_id,request_sha256,policy_reasons FROM outbound
-      WHERE tenant_id=? AND created_by=? AND idempotency_key=?`).bind(p.tenantId,p.agent,input.idempotency_key)
+      WHERE tenant_id=?1 AND created_by IN (?2,'agent:'||?2) AND idempotency_key=?3`).bind(p.tenantId,p.agent,input.idempotency_key)
       .first<{id:string;thread_id:string;domain_id:string;request_sha256:string;policy_reasons:string}>();
     if (!existing) return null;
     if (existing.thread_id!==row.id || existing.domain_id!==row.domain_id || existing.request_sha256!==hash) throw new ToolError('IDEMPOTENCY_MISMATCH');
@@ -91,12 +92,12 @@ export async function submitReply(db: D1Database, p: Principal, input: {
     const [receipt] = await db.batch([
       db.prepare(`INSERT INTO outbound(id,tenant_id,domain_id,thread_id,created_by,idempotency_key,request_sha256,status,
         from_addr,to_addr,subject,body_text,in_reply_to,references_hdr,based_on_version,policy_reasons,created_at,updated_at)
-        SELECT ?4,t.tenant_id,t.domain_id,t.id,?5,?6,?7,'held',t.our_addr,t.counterparty,?8,?9,?10,?11,t.version,?12,unixepoch(),unixepoch()
+        SELECT ?4,t.tenant_id,t.domain_id,t.id,'agent:'||?5,?6,?7,'held',t.our_addr,t.counterparty,?8,?9,?10,?11,t.version,?12,unixepoch(),unixepoch()
         FROM threads t WHERE ${threadGuard('draft')} AND t.state='claimed' AND t.lease_owner=?5
         AND t.fence=?13 AND t.lease_until>=unixepoch() AND t.version=?14
         AND (?15 IS NULL OR ${outboundCount('?2','?16')}<?15)
         AND (?17 IS NULL OR ${outboundCount('?2','?18')}<?17)
-        AND (SELECT count(*) FROM outbound WHERE tenant_id=?2 AND created_by=?5 AND created_at>unixepoch()-3600)<?19`)
+        AND (SELECT count(*) FROM outbound WHERE tenant_id=?2 AND transport='worker_email' AND created_by IN (?5,'agent:'||?5) AND created_at>unixepoch()-3600)<?19`)
         .bind(...threadKey(p,row.id),out,p.agent,input.idempotency_key,hash,subject,input.body_text,
           cleanHeader(message?.rfc_message_id ?? '') || null,references.join(' ') || null,JSON.stringify(reasons),
           input.fence,input.based_on_version,limits.outboundMonth,limits.month,limits.outboundDay,limits.day,p.sendsPerHour),
@@ -124,9 +125,9 @@ export async function submitReply(db: D1Database, p: Principal, input: {
       (current.lease_until ?? 0)<current.now) throw new ToolError('LEASE_LOST');
   if (current.version!==input.based_on_version) throw new ToolError('STALE_CONTEXT');
   const counts = await db.prepare(`SELECT
-    (SELECT count(*) FROM outbound WHERE tenant_id=?1 AND created_at>=?2 AND status NOT IN ('rejected','cancelled')) AS month_count,
-    (SELECT count(*) FROM outbound WHERE tenant_id=?1 AND created_at>=?3 AND status NOT IN ('rejected','cancelled')) AS day_count,
-    (SELECT count(*) FROM outbound WHERE tenant_id=?1 AND created_by=?4 AND created_at>unixepoch()-3600) AS agent_count`)
+    (SELECT count(*) FROM outbound WHERE tenant_id=?1 AND created_at>=?2 AND transport='worker_email' AND status NOT IN ('rejected','cancelled')) AS month_count,
+    (SELECT count(*) FROM outbound WHERE tenant_id=?1 AND created_at>=?3 AND transport='worker_email' AND status NOT IN ('rejected','cancelled')) AS day_count,
+    (SELECT count(*) FROM outbound WHERE tenant_id=?1 AND transport='worker_email' AND created_by IN (?4,'agent:'||?4) AND created_at>unixepoch()-3600) AS agent_count`)
     .bind(p.tenantId,limits.month,limits.day,p.agent).first<{month_count:number;day_count:number;agent_count:number}>();
   if (counts && limits.outboundMonth!==null && counts.month_count>=limits.outboundMonth) throw new ToolError('QUOTA_EXCEEDED',{metric:'outbound_month'});
   if (counts && limits.outboundDay!==null && counts.day_count>=limits.outboundDay) throw new ToolError('QUOTA_EXCEEDED',{metric:'outbound_day'});
@@ -138,7 +139,7 @@ type HumanSend = {idempotency_key:string;body_text:string;acknowledged:boolean};
 export type Category = 'primary' | 'updates';
 
 const outboundCount = (tenant:string, since:string) =>
-  `(SELECT count(*) FROM outbound WHERE tenant_id=${tenant} AND created_at>=${since} AND status NOT IN ('rejected','cancelled'))`;
+  `(SELECT count(*) FROM outbound WHERE tenant_id=${tenant} AND created_at>=${since} AND transport='worker_email' AND status NOT IN ('rejected','cancelled'))`;
 
 async function previousHumanSend(db:D1Database,tenant:string,actor:string,key:string,hash:string) {
   const receipt=await db.prepare(`SELECT thread_id,id AS outbound_id,request_sha256 FROM outbound
@@ -247,7 +248,7 @@ export async function humanReply(db:D1Database,human:Human,input:HumanSend & {
     db.prepare(`SELECT rfc_message_id,references_hdr,entities FROM messages WHERE tenant_id=? AND thread_id=?
       ORDER BY received_at DESC,id DESC LIMIT 1`).bind(tenant,thread),
     db.prepare(`SELECT provider_message_id FROM outbound WHERE tenant_id=? AND thread_id=? AND status='sent'
-      ORDER BY created_at DESC,id DESC LIMIT 1`).bind(tenant,thread),
+      ORDER BY COALESCE(sent_at,updated_at) DESC,id DESC LIMIT 1`).bind(tenant,thread),
   ]);
   const message=inbound.results[0] as {rfc_message_id:string|null;references_hdr:string|null;entities:string}|undefined;
   const fallback=(sent.results[0] as {provider_message_id?:string}|undefined)?.provider_message_id;
@@ -313,6 +314,15 @@ export async function labelThread(db:D1Database,human:Human,input:{
   if (!receipt.meta.changes) throw new ToolError('STALE_CONTEXT');
 }
 
+function holdForInbound(db:D1Database,tenant:string,thread:string,message:string) {
+  return db.prepare(`UPDATE outbound SET status='held',version=version+1,updated_at=unixepoch(),
+      policy_reasons=CASE WHEN EXISTS(SELECT 1 FROM json_each(policy_reasons) WHERE value='NEW_INBOUND')
+        THEN policy_reasons ELSE json_insert(policy_reasons,'$[#]','NEW_INBOUND') END
+      WHERE tenant_id=?1 AND thread_id=?2 AND status IN ('queued','held')
+      AND EXISTS(SELECT 1 FROM messages WHERE tenant_id=?1 AND id=?3
+        AND (source='cf_inbound' OR received_at>=outbound.created_at))`).bind(tenant,thread,message);
+}
+
 export async function recordInbound(db: D1Database, m: {
   tenant:string; domain:string; msgId:string; key:string; hash:string; size:number; thread:string; fresh:boolean;
   subject:string; subjectKey:string; to:string; counterparty:string; sla:number|null; noise:boolean; tainted:boolean;
@@ -331,11 +341,7 @@ export async function recordInbound(db: D1Database, m: {
       to_addrs,cc_addrs,subject,received_at,raw_key,raw_sha256,size_bytes,body_text,body_truncated,entities,parse_status)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,unixepoch(),?,?,?,?,?,?,?) ON CONFLICT(domain_id,raw_sha256) DO NOTHING`)
       .bind(m.msgId,m.tenant,m.domain,m.thread,m.rfcId,m.irt,m.refs,m.from,m.fromName,m.reply,m.recipients,m.cc,m.subject,m.key,m.hash,m.size,m.body,+m.truncated,m.entities,m.parseStatus),
-    db.prepare(`UPDATE outbound SET status='held',version=version+1,updated_at=unixepoch(),
-      policy_reasons=CASE WHEN EXISTS(SELECT 1 FROM json_each(policy_reasons) WHERE value='NEW_INBOUND')
-        THEN policy_reasons ELSE json_insert(policy_reasons,'$[#]','NEW_INBOUND') END
-      WHERE tenant_id=?1 AND thread_id=?2 AND status IN ('queued','held')
-      AND EXISTS(SELECT 1 FROM messages WHERE tenant_id=?1 AND id=?3)`).bind(m.tenant,m.thread,m.msgId),
+    holdForInbound(db,m.tenant,m.thread,m.msgId),
     db.prepare(`UPDATE threads SET version=version+1,last_inbound_at=unixepoch(),updated_at=unixepoch(),tainted=max(tainted,?4),
       last_actor='system',state=CASE WHEN state IN ('claimed','needs_approval') THEN state
       WHEN EXISTS(SELECT 1 FROM outbound WHERE tenant_id=?1 AND thread_id=?2 AND status IN ('held','unknown')) THEN 'needs_approval'
@@ -374,7 +380,7 @@ export async function settleSend(db: D1Database,row: SendingRow,status: 'queued'
       SELECT ?,tenant_id,unixepoch(),'system',?,domain_id,thread_id,id FROM outbound
       WHERE tenant_id=? AND id=? AND version=? AND status='sending'`)
       .bind(audit,'outbound.'+status,row.tenant_id,row.id,row.version),
-    db.prepare(`UPDATE outbound SET status=?1,error=?2,provider_message_id=?3,
+    db.prepare(`UPDATE outbound SET status=?1,sent_at=CASE WHEN ?1='sent' THEN unixepoch() ELSE sent_at END,error=?2,provider_message_id=?3,
     next_attempt_at=unixepoch()+?4,updated_at=unixepoch(),version=version+1
     WHERE tenant_id=?5 AND id=?6 AND EXISTS(SELECT 1 FROM audit_log WHERE tenant_id=?5 AND id=?7)`)
     .bind(status,code,receipt,delay,row.tenant_id,row.id,audit)];
@@ -384,13 +390,15 @@ export async function settleSend(db: D1Database,row: SendingRow,status: 'queued'
     statements.push(db.prepare(`UPDATE threads SET
       state=CASE WHEN ?1='unknown' THEN 'needs_approval' WHEN ?1='failed' THEN 'triaged' ELSE state END,
       last_outbound_at=CASE WHEN ?1='sent' THEN unixepoch() ELSE last_outbound_at END,
+      last_outbound_actor=CASE WHEN ?1='sent' THEN (SELECT CASE WHEN instr(created_by,':')=0 THEN 'agent:'||created_by ELSE created_by END
+        FROM outbound WHERE tenant_id=threads.tenant_id AND id=?6) ELSE last_outbound_actor END,
       tags=CASE WHEN ?1='failed' AND NOT EXISTS(SELECT 1 FROM json_each(tags) WHERE value=?2)
         THEN json_insert(tags,'$[#]',?2) ELSE tags END,
       lease_owner=CASE WHEN ?1='sent' THEN lease_owner ELSE NULL END,
       lease_until=CASE WHEN ?1='sent' THEN lease_until ELSE NULL END,
       version=version+1,updated_at=unixepoch(),last_actor='system'
       WHERE tenant_id=?3 AND id=?4 AND EXISTS(SELECT 1 FROM audit_log WHERE tenant_id=?3 AND id=?5)`)
-      .bind(status,tag,row.tenant_id,row.thread_id,audit));
+      .bind(status,tag,row.tenant_id,row.thread_id,audit,row.id));
     if (status==='failed') statements.push(ready(db,row.tenant_id,row.domain_id,row.thread_id,'send_failed','audit_log',audit));
   }
   await db.batch(statements);
@@ -435,7 +443,9 @@ export async function decideOutbound(db:D1Database, human:{tenantId:string;userI
       SELECT ?1,o.tenant_id,unixepoch(),?2,?3,o.domain_id,o.thread_id,o.id FROM outbound o
       JOIN threads t ON t.tenant_id=o.tenant_id AND t.domain_id=o.domain_id AND t.id=o.thread_id
       WHERE o.tenant_id=?4 AND o.id=?5 AND o.version=?6 AND o.status=?7
-      AND t.state IN ('needs_approval','waiting_reply')
+      AND (t.state IN ('needs_approval','waiting_reply') OR (t.state='triaged' AND EXISTS(
+        SELECT 1 FROM messages m WHERE m.tenant_id=?4 AND m.thread_id=t.id AND m.source='external_gmail'
+          AND m.received_at=t.last_inbound_at)))
       AND (?8<>'approve' OR ?9=1 OR NOT EXISTS(SELECT 1 FROM json_each(o.policy_reasons) WHERE value='NEW_INBOUND'))`)
       .bind(receipt,actor,'outbound.'+input.decision,human.tenantId,input.id,input.version,previous,input.decision,+!!input.reviewedInbound),
     db.prepare(`UPDATE threads SET state=CASE
@@ -447,10 +457,12 @@ export async function decideOutbound(db:D1Database, human:{tenantId:string;userI
           WHERE tenant_id=?2 AND thread_id=?4 ORDER BY rowid DESC LIMIT 1),'') END)
       THEN 'triaged' ELSE 'waiting_reply' END,
       last_outbound_at=CASE WHEN ?1='sent' THEN unixepoch() ELSE last_outbound_at END,
+      last_outbound_actor=CASE WHEN ?1='sent' THEN (SELECT CASE WHEN instr(created_by,':')=0 THEN 'agent:'||created_by ELSE created_by END
+        FROM outbound WHERE tenant_id=threads.tenant_id AND id=?6) ELSE last_outbound_actor END,
       version=version+1,updated_at=unixepoch(),last_actor=?3,lease_owner=NULL,lease_until=NULL
       WHERE tenant_id=?2 AND id=?4 AND EXISTS(SELECT 1 FROM audit_log WHERE tenant_id=?2 AND id=?5)`)
       .bind(next,human.tenantId,actor,row.thread_id,receipt,input.id),
-    db.prepare(`UPDATE outbound SET status=?1,version=version+1,updated_at=unixepoch(),
+    db.prepare(`UPDATE outbound SET status=?1,sent_at=CASE WHEN ?1='sent' THEN unixepoch() ELSE sent_at END,version=version+1,updated_at=unixepoch(),
       original_body=CASE WHEN ?2 IS NULL THEN original_body ELSE COALESCE(original_body,body_text) END,
       body_text=COALESCE(?2,body_text),decision_note=?3,decided_by=?4,decided_at=unixepoch(),
       approved_inbound_id=CASE WHEN ?8='approve' THEN COALESCE((SELECT id FROM messages
@@ -493,4 +505,105 @@ export async function manageThread(db:D1Database,human:{tenantId:string;userId:s
     ready(db,tenant,row.domain_id,input.id,'released','audit_log',audit),
   ]);
   if (!receipt.meta.changes) throw new ToolError('STALE_CONTEXT');
+}
+
+const inflight = `status IN ('held','queued','sending','unknown')`;
+
+export async function reconcileThread(db:D1Database,p:Principal,input:{
+  thread_id:string;expected_version:number;outcome:'resolved'|'ignored';reason:string;
+}) {
+  if (!p.scopes.some(s=>s.startsWith('sync:'))) throw new ToolError('SCOPE_DENIED');
+  const audit=id('aud'), actor='agent:'+p.agent;
+  const detail=JSON.stringify({reason:input.reason,outcome:input.outcome,expected_version:input.expected_version});
+  const key=threadKey(p,input.thread_id,'sync');
+  const [,changed]=await db.batch([
+    db.prepare(`INSERT INTO audit_log(id,tenant_id,at,actor,action,domain_id,thread_id,detail)
+      SELECT ?4,t.tenant_id,unixepoch(),?5,'thread.reconcile',t.domain_id,t.id,?6 FROM threads t
+      WHERE ${threadGuard('sync')} AND t.version=?7
+      AND NOT EXISTS(SELECT 1 FROM outbound WHERE tenant_id=?2 AND thread_id=?1 AND ${inflight})`)
+      .bind(...key,audit,actor,detail,input.expected_version),
+    db.prepare(`UPDATE threads SET state=?1,last_actor=?2,lease_owner=NULL,lease_until=NULL,
+      version=version+1,updated_at=unixepoch() WHERE tenant_id=?3 AND id=?4
+      AND EXISTS(SELECT 1 FROM audit_log WHERE tenant_id=?3 AND id=?5) RETURNING state,version`)
+      .bind(input.outcome,actor,p.tenantId,input.thread_id,audit),
+  ]);
+  if (changed.results.length) return changed.results[0];
+  const row=await findThread(db,p,input.thread_id,'sync');
+  if (!row) throw new ToolError('NOT_FOUND');
+  if (row.version===input.expected_version+1 && row.state===input.outcome &&
+    await db.prepare(`SELECT 1 FROM audit_log WHERE tenant_id=? AND thread_id=? AND action='thread.reconcile' AND actor=? AND detail=?`)
+      .bind(p.tenantId,row.id,actor,detail).first()) return {state:row.state,version:row.version};
+  throw new ToolError(row.version===input.expected_version ? 'OUTBOUND_IN_FLIGHT' : 'STALE_CONTEXT');
+}
+
+export type SyncMail = {
+  tenant:string;domain:string;thread:string;fresh:boolean;our:string;other:string;subject:string;body:string;
+  truncated:boolean;tainted:boolean;rfc:string|null;irt:string|null;refs:string;external:string;hash:string;
+  mapping?:{provider:string;externalId:string};actor:string;at:number;transport?:string;agent:string;
+};
+
+export async function appendExternal(db:D1Database,m:SyncMail) {
+  const {tenant,domain,thread,transport,actor,at}=m;
+  const target=id(transport?'out':'msg'), audit=id('aud');
+  const credential=`EXISTS(SELECT 1 FROM audit_log WHERE tenant_id=?1 AND id=?2)`;
+  const key=[tenant,audit,thread] as const;
+  // The receipt serializes all dependent writes against domain deactivation and native mail delivery.
+  const statements=[db.prepare(`INSERT INTO audit_log(id,tenant_id,at,actor,action,domain_id,thread_id,target_id,detail)
+    SELECT ?2,tenant_id,unixepoch(),?4,?5,id,?3,?6,?7 FROM domains WHERE tenant_id=?1 AND id=?8 AND status='active'
+    AND NOT EXISTS(SELECT 1 FROM ${transport?'outbound':'messages'} WHERE tenant_id=?1 AND domain_id=?8
+      AND ${transport?"provider_message_id IN (?9,trim(?9,'<>'))":"rfc_message_id=?9"})`)
+    .bind(...key,actor,transport?'outbound.external_sync':'inbound.external_sync',target,
+      JSON.stringify({transport:transport??'external_gmail',external_ref:m.external,agent:m.agent}),domain,m.rfc)];
+  if (m.fresh) statements.push(db.prepare(`INSERT INTO threads(id,tenant_id,domain_id,our_addr,counterparty,
+    subject,subject_key,state,created_at,updated_at)
+    SELECT ?3,?1,?4,?5,?6,?7,?8,'waiting_reply',unixepoch(),unixepoch() FROM audit_log WHERE tenant_id=?1 AND id=?2`)
+    .bind(...key,domain,m.our,m.other,m.subject,subjectKey(m.subject)));
+  if (m.mapping) statements.push(db.prepare(`INSERT INTO thread_external_refs(tenant_id,domain_id,thread_id,provider,external_id,created_at)
+    SELECT ?1,?4,?3,?5,?6,unixepoch() FROM audit_log WHERE tenant_id=?1 AND id=?2`)
+    .bind(...key,domain,m.mapping.provider,m.mapping.externalId));
+  if (transport) {
+    statements.push(
+      db.prepare(`INSERT INTO outbound(id,tenant_id,domain_id,thread_id,created_by,idempotency_key,request_sha256,status,
+        from_addr,to_addr,subject,body_text,in_reply_to,references_hdr,based_on_version,created_at,updated_at,
+        transport,external_ref,provider_message_id,sent_at)
+        SELECT ?4,?1,domain_id,?3,?5,?6,?7,'sent',our_addr,counterparty,?8,?9,?10,?11,version,?12,unixepoch(),?13,?6,?14,?12
+        FROM threads WHERE tenant_id=?1 AND id=?3 AND ${credential}`)
+        .bind(...key,target,actor,m.external,m.hash,m.subject,m.body,m.irt,m.refs,at,transport,m.rfc),
+      db.prepare(`UPDATE outbound SET status='cancelled',superseded_by=?4,decision_note='Superseded by '||?5,
+        version=version+1,updated_at=unixepoch() WHERE tenant_id=?1 AND thread_id=?3 AND status='held'
+        AND created_at<=?6 AND ${credential}`).bind(...key,target,actor,at),
+      db.prepare(`UPDATE threads SET
+        state=CASE WHEN ?4>=coalesce(last_inbound_at,0) THEN 'waiting_reply'
+          WHEN state='needs_approval' THEN 'triaged' ELSE state END,
+        lease_owner=NULL,lease_until=NULL WHERE tenant_id=?1 AND id=?3 AND ${credential}
+        AND ?4>=coalesce(last_outbound_at,0)
+        AND (?4>=coalesce(last_inbound_at,0) OR state='needs_approval')
+        AND NOT EXISTS(SELECT 1 FROM outbound WHERE tenant_id=?1 AND thread_id=?3 AND ${inflight})`)
+        .bind(...key,at),
+      db.prepare(`UPDATE threads SET last_outbound_at=max(coalesce(last_outbound_at,0),?4),
+        last_outbound_actor=CASE WHEN ?4>=coalesce(last_outbound_at,0) THEN ?5 ELSE last_outbound_actor END,
+        last_actor=?5,updated_at=unixepoch(),version=version+1 WHERE tenant_id=?1 AND id=?3 AND ${credential}`)
+        .bind(...key,at,actor),
+    );
+  } else {
+    statements.push(
+      db.prepare(`INSERT INTO messages(id,tenant_id,domain_id,thread_id,source,external_ref,rfc_message_id,in_reply_to,
+        references_hdr,from_addr,to_addrs,subject,received_at,raw_key,raw_purged,raw_sha256,size_bytes,body_text,body_truncated,parse_status)
+        SELECT ?4,?1,?5,?3,'external_gmail',?6,?7,?8,?9,?10,?11,?12,?13,'',1,?14,?15,?16,?17,'ok' FROM audit_log WHERE tenant_id=?1 AND id=?2`)
+        .bind(...key,target,domain,m.external,m.rfc,m.irt,m.refs,m.other,JSON.stringify([m.our]),m.subject,at,
+          m.hash,byteLength(m.body),m.body,+m.truncated),
+      holdForInbound(db,tenant,thread,target),
+      db.prepare(`UPDATE threads SET last_inbound_at=max(coalesce(last_inbound_at,0),?4),last_actor='system',
+        state=CASE WHEN ?4>coalesce(last_outbound_at,0) THEN 'triaged' ELSE state END,
+        lease_owner=CASE WHEN ?4<=coalesce(last_outbound_at,0) THEN lease_owner END,
+        lease_until=CASE WHEN ?4<=coalesce(last_outbound_at,0) THEN lease_until END,
+        tainted=max(tainted,?5),updated_at=unixepoch(),version=version+1 WHERE tenant_id=?1 AND id=?3 AND ${credential}`)
+        .bind(...key,at,+m.tainted),
+    );
+  }
+  statements.push(db.prepare(`SELECT status FROM outbound WHERE tenant_id=? AND thread_id=? AND ${inflight}`).bind(tenant,thread));
+  const results=await db.batch<{status:string}>(statements);
+  if (!results[0].meta.changes) return null;
+  return {thread_id:thread,...(transport?{outbound_id:target}:{message_id:target}),deduplicated:false,
+    conflict:results.at(-1)?.results[0]?.status??null};
 }
