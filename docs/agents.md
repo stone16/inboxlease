@@ -51,6 +51,8 @@ A missing, invalid, expired or revoked token receives HTTP 401. Handle JSON-RPC 
 
 Issue a dedicated Syncer token for the selected domains. Never combine `sync` with `otp`. These tools record mail already sent or received. They cannot send email.
 
+- Call `record_external_outbound` only after the provider confirms sending. For Gmail, require the message itself to have `SENT` and no `DRAFT` label. A draft timestamp, thread label or local ledger entry cannot establish delivery to the provider. Core rejects draft fields and missing `sent_at`, but cannot independently verify a timestamp supplied by a Syncer.
+- Keep outbound references and provider thread IDs unique within the workspace. Correct a `SYNC_CONFLICT` before retrying.
 - Use Unix seconds for `sent_at`, `received_at` and the exclusive `list_threads.updated_after` filter. Overlap the last second when polling. The default list filter still selects only triaged threads.
 - Supply a stable `external_ref` per message, bracketed RFC IDs and an optional `external_thread_id` such as `gmail:abc`. Outbound actors use `owner:gmail:owner@example.net` or `script:outreach:shop`. An explicit thread takes precedence over a mapping, reply headers and the recent subject match. Conflicting anchors are rejected.
 - Inbound requires a known thread ID or Gmail mapping. The imported body is capped at 32 KiB. No raw mail is stored. As with native mail, a new incoming reply can return a queued draft for human review.

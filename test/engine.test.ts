@@ -299,6 +299,9 @@ it('checks domain burst, tenant burst, monthly hard ceiling and lease quota',asy
   await expect(checkInbound(db,'ten_a',domA,1024*1024*1024,'ten_a')).rejects.toMatchObject({level:'domain'});
   await db.prepare("DELETE FROM messages WHERE tenant_id='ten_a' AND id LIKE 'seed-%'").run();
   await seed(1499);
+  await db.prepare("UPDATE messages SET source='external_gmail',size_bytes=2000000 WHERE id LIKE 'seed-%'").run();
+  await expect(checkInbound(db,'ten_a',domA,1)).resolves.toBe(true);
+  await db.prepare("UPDATE messages SET source='cf_inbound',size_bytes=1 WHERE id LIKE 'seed-%'").run();
   await expect(receive(contact.replace('Quote request','Another request'))).resolves.toEqual(['mailbox quota exceeded']);
   await db.prepare("DELETE FROM messages WHERE tenant_id='ten_a' AND id LIKE 'seed-%'").run();
   await receive(contact.replace('Quote request','Second subject').replace('msg-one','msg-two'));
@@ -677,7 +680,7 @@ it('requires fresh human review when a new external inbound arrives after approv
   await decideOutbound(db,human,{id:outbound_id,version:0,decision:'approve'});
   expect(await call('record_external_inbound',{...incoming,received_at:Math.floor(Date.now()/1000)}))
     .toMatchObject({thread_id,conflict:'held'});
-  expect(await call('get_thread',{thread_id})).toMatchObject({thread:{state:'triaged',has_inflight_outbound:true}});
+  expect(await call('get_thread',{thread_id})).toMatchObject({thread:{state:'needs_approval',has_inflight_outbound:true}});
   await expect(decideOutbound(db,human,{id:outbound_id,version:2,decision:'approve'})).rejects.toThrow('NEW_INBOUND_REVIEW_REQUIRED');
   expect(await decideOutbound(db,human,{id:outbound_id,version:2,decision:'approve',reviewedInbound:true})).toMatchObject({status:'queued'});
 });
@@ -693,4 +696,62 @@ it('resolves changed subjects by References and gives a registered thread priori
   expect(await call('record_external_outbound',{...changed,external_thread_id:undefined})).toMatchObject({thread_id:first.thread_id});
   expect(await call('record_external_outbound',{...changed,external_ref:'mapped',external_thread_id:'gmail:b'})).toMatchObject({thread_id:second.thread_id});
   expect(await call('record_external_outbound',{...changed,thread_id:second.thread_id})).toMatchObject({code:'THREAD_MISMATCH'});
+});
+
+it('ESDlife regression: draft-only Gmail replies never advance the thread',async()=>{
+  await receive(contact);
+  const rpc=await mcpClient(['sync:'+domA]);
+  const thread=()=>db.prepare("SELECT id,state,last_inbound_at,last_outbound_at,version FROM threads WHERE tenant_id='ten_a'")
+    .first<{id:string;last_inbound_at:number}>();
+  const before=await thread();
+  expect(before).toMatchObject({state:'triaged',last_outbound_at:null});
+  const reply={...external,thread_id:before!.id,sent_at:before!.last_inbound_at+1};
+  const record=(args:Record<string,unknown>)=>rpc('tools/call',{name:'record_external_outbound',arguments:args});
+  for (const marker of [{labelIds:['DRAFT']},{is_draft:true},{status:'draft'},{sent:false},{sent_at:undefined}]) {
+    expect(await record({...reply,...marker})).toMatchObject({isError:true});
+    expect(await thread()).toEqual(before);
+    expect(await db.prepare("SELECT count(*) n FROM outbound WHERE tenant_id='ten_a'").first('n')).toBe(0);
+  }
+  expect(await record(reply)).toMatchObject({structuredContent:{thread_id:before!.id,deduplicated:false}});
+  expect(await thread()).toMatchObject({state:'waiting_reply',last_outbound_at:reply.sent_at});
+});
+
+it.each(['held','unknown'])('keeps %s review actionable after Gmail history predating native inbound',async status=>{
+  const call=await syncClient();
+  const {thread_id}=await call('record_external_outbound',external);
+  await receive(contact);
+  const {outbound_id}=await heldReply(String(thread_id));
+  if (status==='unknown') await db.prepare("UPDATE outbound SET status='unknown' WHERE id=?").bind(outbound_id).run();
+  expect(await call('record_external_inbound',incoming)).toMatchObject({thread_id,conflict:status});
+  const detail=await call('get_thread',{thread_id});
+  expect(detail).toMatchObject({thread:{state:'needs_approval',message_count:2,has_inflight_outbound:true}});
+  expect((detail.thread as {last_inbound_at:number}).last_inbound_at).toBeGreaterThan(incoming.received_at);
+  await expect(claim(db,p,String(thread_id),300)).rejects.toMatchObject({code:'OUTBOUND_IN_FLIGHT',retryable:false});
+  await expect(decideOutbound(db,{tenantId:p.tenantId,userId:'owner'},{id:outbound_id,version:0,
+    decision:status==='held'?'reject':'void',note:'Reviewed'})).resolves.toMatchObject({status:status==='held'?'rejected':'cancelled'});
+});
+
+it('rejects tenant-wide sync key collisions across domains without retrying or revealing a thread',async()=>{
+  const call=await syncClient(['sync:*']);
+  const first=await call('record_external_outbound',external);
+  expect(first.thread_id).toBeTruthy();
+  const other=await syncClient(['sync:'+domC]);
+  const mail={...external,domain:'shop-c.example',our_addr:'sales@shop-c.example'};
+  for (const variant of [{external_thread_id:'gmail:other'},{external_ref:'gmail:msg:other'}]) {
+    const result=await other('record_external_outbound',{...mail,...variant});
+    expect(result).toMatchObject({code:'SYNC_CONFLICT',retryable:false,details:{}});
+    expect(JSON.stringify(result)).not.toContain(first.thread_id);
+  }
+  expect(await db.prepare('SELECT count(*) n FROM threads WHERE domain_id=?').bind(domC).first('n')).toBe(0);
+});
+
+it('excludes OTP threads from both header and subject matching',async()=>{
+  await receive(contact);
+  await db.prepare(`UPDATE threads SET tags='["otp"]',state='ignored'`).run();
+  const call=await syncClient();
+  const saved=await call('record_external_outbound',{...external,in_reply_to:'<msg-one@customer.example>'});
+  expect(saved).toMatchObject({deduplicated:false});
+  expect(await db.prepare("SELECT state,last_outbound_at FROM threads WHERE tags LIKE '%otp%'").first())
+    .toEqual({state:'ignored',last_outbound_at:null});
+  expect(await db.prepare('SELECT count(*) n FROM threads').first('n')).toBe(2);
 });
