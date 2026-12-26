@@ -29,7 +29,7 @@ export async function dispatchOne(env: Env,tenant: string,outboundId: string) {
   let receipt: {messageId:string};
   try {
     receipt = await Promise.race([
-      env.EMAIL.send({from:row.from_addr,to:row.to_addr,subject:cleanHeader(row.subject),text:row.body_text,headers}),
+      env.EMAIL.send({from:row.from_name ? {name:row.from_name,email:row.from_addr} : row.from_addr,to:row.to_addr,subject:cleanHeader(row.subject),text:row.body_text,headers}),
       new Promise<never>((_,reject) => { timer=setTimeout(() => reject(new Error('timeout')),30_000); }),
     ]);
   } catch (error) {

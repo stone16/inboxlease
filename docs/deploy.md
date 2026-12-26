@@ -8,9 +8,13 @@ Copy `wrangler.example.jsonc` to the ignored `wrangler.jsonc`. The example binds
 npx wrangler d1 migrations apply DB --local
 npm run admin -- bootstrap example owner@customer.example
 npm run admin -- domain add example shop-a.example
+npm run admin -- profile example shop-a.example '{"display_name":"Shop","footer_text":"Support team"}'
+npm run admin -- profile example sales@shop-a.example '{"display_name":"Sales","footer_text":null}'
 npm run admin -- member add example approver@customer.example approver
 npm run admin -- token example worker worker '*'
 ```
+
+The optional owner-only `profile` command replaces both fields. A mailbox inherits each domain value with `null`. Use `""` to suppress it. Domain nulls have no default. Changes apply to future agent drafts.
 
 The domain add command prints an ID. Use it in place of the wildcard for least privilege. The token is printed once. To register a webhook, export the same `WEBHOOK_MASTER_KEY` used by the Worker and run:
 

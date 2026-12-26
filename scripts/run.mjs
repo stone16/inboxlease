@@ -5,8 +5,8 @@ registerHooks({resolve(specifier, context, next) {
   return next(specifier+'.ts',context);
 }});
 const command=process.argv[2];
-if (!['bootstrap','domain','member','token','webhook'].includes(command)) {
-  console.error('Choose bootstrap, domain, member, token or webhook.');
+if (!['bootstrap','domain','profile','member','token','webhook'].includes(command)) {
+  console.error('Choose bootstrap, domain, profile, member, token or webhook.');
   process.exitCode=1;
 } else {
   try {

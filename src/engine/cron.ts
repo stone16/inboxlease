@@ -1,10 +1,11 @@
-import { recoverLease, settleSend, type SendingRow } from '../core/state';
+import { draftLifetimeSeconds, expireHeld, recoverLease, settleSend, type SendingRow } from '../core/state';
 import type { Env } from '../shared/tenancy';
 import { deliverDue } from './events/deliver';
 import { dispatchOne } from './outbound/dispatch';
 
 export async function cron(env: Env) {
   const db=env.DB;
+  await expireDrafts(db);
   const leases=await db.prepare(`SELECT id,tenant_id,domain_id,fence FROM threads WHERE state='claimed' AND lease_until<unixepoch()
     ORDER BY lease_until LIMIT 50 /* tenancy: cron-global */`).all<{id:string;tenant_id:string;domain_id:string;fence:number}>();
   for (const row of leases.results) await recoverLease(db,row);
@@ -32,4 +33,11 @@ export async function cron(env: Env) {
     db.prepare("DELETE FROM login_tokens WHERE id IN (SELECT id FROM login_tokens WHERE created_at<unixepoch()-86400 ORDER BY created_at LIMIT 200)"),
   ]);
   await deliverDue(env);
+}
+
+export async function expireDrafts(db:D1Database) {
+  const rows=await db.prepare(`SELECT id,tenant_id,domain_id,thread_id FROM outbound
+    WHERE status='held' AND created_at<unixepoch()-? ORDER BY created_at LIMIT 50 /* tenancy: cron-global */`).bind(draftLifetimeSeconds)
+    .all<{id:string;tenant_id:string;domain_id:string;thread_id:string}>();
+  for (const row of rows.results) await expireHeld(db,row);
 }

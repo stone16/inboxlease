@@ -28,12 +28,13 @@ it('freezes statement-level tenancy exemptions',()=>{
     'auth/bearer.ts:auth-token','auth/identity.ts:auth-token',
     'auth/signup.ts:auth-signup','auth/signup.ts:auth-signup','auth/signup.ts:auth-signup',
     'engine/cron.ts:cron-global','engine/cron.ts:cron-global','engine/cron.ts:cron-global','engine/cron.ts:cron-global',
+    'engine/cron.ts:cron-global',
     'engine/events/deliver.ts:cron-global','engine/inbound/handler.ts:inbound-resolve','engine/outbound/dispatch.ts:cron-global',
   ]);
 });
 
 
-const tenantTable = /\b(?:FROM|JOIN|UPDATE|INTO)\s+(?:domains|memberships|thread_external_refs|threads|messages|outbound|tokens|otp_codes|webhooks|deliveries|audit_log)\b/i;
+const tenantTable = /\b(?:FROM|JOIN|UPDATE|INTO)\s+(?:domains|mailbox_profiles|memberships|thread_external_refs|threads|messages|outbound|tokens|otp_codes|webhooks|deliveries|audit_log)\b/i;
 const preparedLiteral = /\.prepare\(\s*('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|\x60(?:\\.|[^\x60\\])*\x60)/g;
 const scopePredicate = /\b(?:WHERE|ON|AND)\s+(?:\w+\.)?tenant_id\s*=\s*\?\d*/i;
 
@@ -76,8 +77,10 @@ it('freezes the public runtime exports',()=>{
       "checkedForm",
       "cookie",
       "csrfCookie",
+      "decideOutbound",
       "effectivePlan",
       "harden",
+      "manageThread",
       "members",
       "plans",
       "randomToken",

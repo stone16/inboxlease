@@ -39,7 +39,7 @@ Discovery returns all tools. Each call enforces the token's workspace, action an
 | Preset | Scope | Tools |
 | --- | --- | --- |
 | Reader | `read` | `list_threads`, `get_thread` |
-| Worker | `read` and `draft` | Reader tools plus `set_followup`, `claim_thread`, `release_thread`, `resolve_thread`, `submit_reply` |
+| Worker | `read` and `draft` | Reader tools plus `set_followup`, `claim_thread`, `release_thread`, `resolve_thread`, `submit_reply`, `withdraw_draft` |
 | Syncer | `read` and `sync` | Reader tools plus `record_external_outbound`, `record_external_inbound`, `reconcile_thread_state` |
 | OTP reader | `otp` | `get_otp` |
 
@@ -115,3 +115,9 @@ without a read scope returns HTTP 403. A missing, empty or unsupported
 The machine reference at `https://<APP_HOST>/docs/a2a-schema.json` describes
 the skill data. The envelope and Message fields follow the
 [A2A v1.0.1 protocol definition](https://github.com/a2aproject/A2A/blob/v1.0.1/specification/a2a.proto).
+
+## Draft review
+
+Omit signatures from `submit_reply.body_text`. The server freezes the sender name and appends any configured footer after a blank line. The complete body must fit 32 KiB in UTF-8. An optional `agent_note` (up to 500 characters) gives the reviewer context, separate from the email and system checks. Reuse the same key and inputs only for retries.
+
+Use `withdraw_draft` with `thread_id` and `outbound_id` to cancel your own held draft. Scheduled cleanup cancels held drafts older than five days. Either action returns the thread to `triaged`. Claim it again and use a new idempotency key for revisions.

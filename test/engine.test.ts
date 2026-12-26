@@ -3,7 +3,9 @@ import { env } from 'cloudflare:workers';
 import { applyD1Migrations } from 'cloudflare:test';
 import { beforeEach, expect, it, vi } from 'vitest';
 import worker from '../src/index';
-import { claim, decideOutbound, submitReply as submitReplyForHost } from '../src/core/state';
+import { setProfile } from '../src/core/profile';
+import { expireDrafts } from '../src/engine/cron';
+import { withdrawDraft, claim, decideOutbound, submitReply as submitReplyForHost } from '../src/core/state';
 import { inbound } from '../src/engine/inbound/handler';
 import { getOtp } from '../src/engine/inbound/otp';
 import { labelThread } from '../src/core/state';
@@ -33,7 +35,7 @@ const submitReply=(db:D1Database, principal:Principal, input:Parameters<typeof s
   submitReplyForHost(db,principal,input,base.APP_HOST);
 const setup = async () => {
   await applyD1Migrations(db,bindings.MIGRATIONS);
-  const tables=['deliveries','webhooks','otp_codes','audit_log','thread_external_refs','outbound','messages','threads','tokens','domains','tenants'];
+  const tables=['deliveries','webhooks','otp_codes','audit_log','thread_external_refs','outbound','messages','threads','tokens','mailbox_profiles','domains','tenants'];
   await db.batch([
     ...tables.map(table=>db.prepare('DELETE FROM '+table)),
     db.prepare("INSERT INTO tenants(id,slug,plan,created_at) VALUES ('ten_a','shop-a','free',unixepoch()),('ten_b','shop-b','self_hosted',unixepoch())"),
@@ -54,7 +56,7 @@ const receive = async (wire: string, to='sales@shop-a.example', headers=new Head
 
 it('uses composite tenant and domain keys and rejects mixed OTP/send scopes',async()=>{
   const {results}=await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite_%' AND name!='d1_migrations' ORDER BY name").all<{name:string}>();
-  expect(results.map(row=>row.name)).toEqual(["audit_log","deliveries","domains","login_tokens","memberships","messages","otp_codes","outbound","sessions","tenants","thread_external_refs","threads","tokens","users","webhooks"]);
+  expect(results.map(row=>row.name)).toEqual(["audit_log","deliveries","domains","login_tokens","mailbox_profiles","memberships","messages","otp_codes","outbound","sessions","tenants","thread_external_refs","threads","tokens","users","webhooks"]);
   await expect(db.prepare("INSERT INTO threads(id,tenant_id,domain_id,our_addr,counterparty,state,created_at,updated_at) VALUES ('cross','ten_b',?,'','', 'triaged',0,0)").bind(domA).run()).rejects.toThrow(/FOREIGN KEY/);
   for (const scopes of ['["otp:*","send:*"]','["\\u006ftp:*","send:*"]']) {
     await expect(db.prepare("INSERT INTO tokens(id,tenant_id,agent_name,secret_sha256,scopes,created_at) VALUES ('mixed','ten_a','worker','',?,0)").bind(scopes).run()).rejects.toThrow(/CHECK/);
@@ -212,7 +214,7 @@ it('lists the stateless MCP tools and calls existing tools with untrusted HTML c
   await receive(contact);
   const rpc=await mcpClient();
   const tools=await rpc('tools/list');
-  expect(tools.tools?.map(tool=>tool.name).sort()).toEqual(['claim_thread','get_otp','get_thread','list_threads','reconcile_thread_state','record_external_inbound','record_external_outbound','release_thread','resolve_thread','set_followup','submit_reply']);
+  expect(tools.tools?.map(tool=>tool.name).sort()).toEqual(['claim_thread','get_otp','get_thread','list_threads','reconcile_thread_state','record_external_inbound','record_external_outbound','release_thread','resolve_thread','set_followup','submit_reply','withdraw_draft']);
   const call=async(name:string,args:Record<string,unknown>={})=>(await rpc('tools/call',{name,arguments:args})).structuredContent!;
   await receive(contact,'sales@shop-b.example');
   const foreign=(await db.prepare("SELECT id FROM threads WHERE tenant_id='ten_b'").first<string>("id"))!;
@@ -753,4 +755,89 @@ it('excludes OTP threads from both header and subject matching',async()=>{
   expect(await db.prepare("SELECT state,last_outbound_at FROM threads WHERE tags LIKE '%otp%'").first())
     .toEqual({state:'ignored',last_outbound_at:null});
   expect(await db.prepare('SELECT count(*) n FROM threads').first('n')).toBe(2);
+});
+
+async function heldDraft() {
+  await receive(contact);
+  const thread_id=(await db.prepare("SELECT id FROM threads WHERE tenant_id='ten_a'").first<string>('id'))!;
+  const lease=await claim(db,p,thread_id,300) as {fence:number;version:number};
+  const input={thread_id,fence:lease.fence,based_on_version:lease.version,idempotency_key:'profile',body_text:'Hello',agent_note:'询问日期'};
+  const {outbound_id}=await submitReply(db,p,input);
+  return {thread_id,outbound_id,input};
+}
+
+it.each([
+  [null,null,'Shop','Hello\n\nTeam'],
+  ['Sales',null,'Sales','Hello\n\nTeam'],
+  [null,'Desk','Shop','Hello\n\nDesk'],
+  ['','','','Hello'],
+])('freezes mailbox name %s and footer %s across configuration changes',async(name,footer,expected,body)=>{
+  await setProfile(db,'ten_a','shop-a.example','Shop','Team');
+  await setProfile(db,'ten_a','sales@shop-a.example',name,footer);
+  const {outbound_id,input}=await heldDraft();
+  await setProfile(db,'ten_a','shop-a.example','Changed','Changed');
+  await setProfile(db,'ten_a','sales@shop-a.example',null,null);
+  expect(await submitReply(db,p,input)).toMatchObject({outbound_id});
+  await expect(submitReply(db,p,{...input,agent_note:'改动'})).rejects.toMatchObject({code:'IDEMPOTENCY_MISMATCH'});
+  expect(await db.prepare("SELECT from_name,body_text,agent_note FROM outbound WHERE tenant_id='ten_a' AND id=?").bind(outbound_id).first())
+    .toEqual({from_name:expected,body_text:body,agent_note:'询问日期'});
+  await decideOutbound(db,{tenantId:'ten_a',userId:'usr_a'},{id:outbound_id,version:0,decision:'approve'});
+  const send=vi.fn(async()=>({messageId:'synthetic'}));
+  await dispatchOne({...base,EMAIL:{send} as SendEmail},'ten_a',outbound_id);
+  const email='sales@shop-a.example';
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({from:expected ? {name:expected,email} : email,text:body}));
+});
+
+it('rejects foreign profiles, header controls and oversized composed UTF-8',async()=>{
+  await expect(setProfile(db,'ten_b','sales@shop-a.example','Foreign',null)).rejects.toThrow('domain');
+  for (const c of ['\r','\n','\t','\u0085','\u2028']) {
+    await expect(setProfile(db,'ten_a','shop-a.example','Name'+c+'Bcc',null)).rejects.toThrow('display_name');
+  }
+  await setProfile(db,'ten_a','shop-a.example',null,'字'.repeat(10921));
+  await expect(heldDraft()).rejects.toMatchObject({code:'BODY_TOO_LARGE'});
+  expect(await db.prepare("SELECT count(*) n FROM outbound WHERE tenant_id='ten_a'").first('n')).toBe(0);
+});
+
+it.each(['held','queued','sending','unknown'])('guards withdrawal and expiry for %s',async(status)=>{
+  const draft=await heldDraft();
+  for(const principal of [{...p,agent:'other'},{...p,tenantId:'ten_b'},{...p,scopes:['read:*']}])
+    await expect(withdrawDraft(db,principal,draft)).rejects.toMatchObject({code:'NOT_FOUND'});
+  await expireDrafts(db);
+  expect(await db.prepare("SELECT status FROM outbound WHERE tenant_id='ten_a'").first('status')).toBe('held');
+  if(status==='held') await withdrawDraft(db,p,draft);
+  else {
+    await db.prepare("UPDATE outbound SET status=?,created_at=unixepoch()-432001 WHERE tenant_id='ten_a'").bind(status).run();
+    await expect(withdrawDraft(db,p,draft)).rejects.toMatchObject({code:'NOT_FOUND'});
+    await expireDrafts(db);
+  }
+  expect(await db.prepare("SELECT status FROM outbound WHERE tenant_id='ten_a'").first('status')).toBe(status==='held'?'cancelled':status);
+  expect(await db.prepare("SELECT state FROM threads WHERE tenant_id='ten_a'").first('state')).toBe(status==='held'?'triaged':'needs_approval');
+});
+
+it('expires old held drafts once and invalidates approval',async()=>{
+  const draft=await heldDraft();
+  await db.prepare("UPDATE outbound SET created_at=unixepoch()-432001 WHERE tenant_id='ten_a'").run();
+  await cron(base);
+  await expireDrafts(db);
+  expect(await db.prepare("SELECT status,decision_note FROM outbound WHERE tenant_id='ten_a'").first()).toEqual({status:'cancelled',decision_note:'expired'});
+  expect(await db.prepare("SELECT state FROM threads WHERE tenant_id='ten_a'").first('state')).toBe('triaged');
+  expect(await db.prepare("SELECT count(*) n FROM audit_log WHERE tenant_id='ten_a' AND action='outbound.expire' AND target_id=?").bind(draft.outbound_id).first('n')).toBe(1);
+  await expect(decideOutbound(db,{tenantId:'ten_a',userId:'usr_a'},{id:draft.outbound_id,version:0,decision:'approve'})).rejects.toMatchObject({code:'STALE_CONTEXT'});
+});
+
+it('serializes approval against withdrawal with exactly one audit receipt',async()=>{
+  const draft=await heldDraft();
+  const results=await Promise.allSettled([
+    withdrawDraft(db,p,draft),
+    decideOutbound(db,{tenantId:'ten_a',userId:'usr_a'},{id:draft.outbound_id,decision:'approve',version:0}),
+  ]);
+  expect(results.filter(r=>r.status==='fulfilled')).toHaveLength(1);
+  const withdrawn=results[0].status==='fulfilled';
+  expect(await db.prepare(`SELECT o.status,t.state,a.action FROM outbound o
+    JOIN threads t ON t.tenant_id=o.tenant_id AND t.id=o.thread_id
+    JOIN audit_log a ON a.tenant_id=o.tenant_id AND a.target_id=o.id
+    WHERE o.tenant_id=? AND o.id=? AND a.action IN ('outbound.withdraw','outbound.approve')`)
+    .bind(p.tenantId,draft.outbound_id).all().then(r=>r.results)).toEqual([withdrawn
+      ? {status:'cancelled',state:'triaged',action:'outbound.withdraw'}
+      : {status:'queued',state:'waiting_reply',action:'outbound.approve'}]);
 });

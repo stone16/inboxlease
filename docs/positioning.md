@@ -86,7 +86,7 @@ Tests: `issues read-only tokens across selected domains and rejects expired or r
 
 **Shipped**
 
-- MCP over Streamable HTTP with eleven tools. Schemas are published at `/docs/mcp-schema.json` ([agent guide](agents.md)).
+- MCP over Streamable HTTP with twelve tools. Schemas are published at `/docs/mcp-schema.json` ([agent guide](agents.md)).
 - One live lease per thread. A second claimer gets `LEASE_CONFLICT` and a stale fence gets `LEASE_LOST`. `submit_reply` takes an idempotency key: a replay returns the first result, and a changed body under the same key returns `IDEMPOTENCY_MISMATCH`. A thread can have one outbound reply in flight.
 - OTP: for a message up to 2 MiB, intake detects a code or sign-in link and writes the raw message under a tenant-scoped ephemeral prefix. The stored subject and body are placeholders, so thread reads do not return a detected code. `get_otp` needs a separate `otp` scope and claims the newest match for one agent, which can read it again for 60 seconds. Codes expire ten minutes after receipt and the scheduler purges them ([`otp.ts`](../src/engine/inbound/otp.ts), [`handler.ts`](../src/engine/inbound/handler.ts)).
 

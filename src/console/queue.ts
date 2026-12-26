@@ -40,7 +40,7 @@ const unknownStatus=html`<span class="stamp risk">Unknown send</span>`;
 export async function queue(env:Env,m:Member,url:URL,csrf:string) {
   const tenant=m.tenant_id;
   const rows=await env.DB.prepare(`SELECT o.id,o.thread_id,o.status,o.version,o.subject,o.body_text,o.original_body,o.to_addr,o.policy_reasons,
-      o.created_by,o.created_at,o.sending_started_at,o.provider_message_id,o.from_addr,d.name,
+      o.created_by,o.created_at,o.sending_started_at,o.provider_message_id,o.from_addr,o.from_name,o.agent_note,d.name,
       EXISTS(SELECT 1 FROM json_each(o.policy_reasons) WHERE value IN ('TAINTED','FIRST_CONTACT','CODE_LIKE')) risk
     FROM outbound o JOIN domains d ON d.tenant_id=o.tenant_id AND d.id=o.domain_id
     WHERE o.tenant_id=? AND o.status IN ('held','unknown')
@@ -72,7 +72,7 @@ export async function queue(env:Env,m:Member,url:URL,csrf:string) {
       ${unknown ? html`<div>${selected.sending_started_at==null
         ? html`<dt>Timing</dt><dd>Attempt time unavailable</dd>`
         : html`<dt>Send attempt (UTC)</dt><dd>${time(Number(selected.sending_started_at))}</dd>`}</div>
-      <div><dt>Sender</dt><dd><code>${selected.from_addr}</code></dd></div>` : ''}
+      <div><dt>Sender</dt><dd>${selected.from_name} <code>${selected.from_addr}</code></dd></div>` : ''}
       ${selected.provider_message_id ? html`<div><dt>Provider message ID</dt><dd><code>${selected.provider_message_id}</code></dd></div>` : ''}
       <div><dt>Queue ID</dt><dd><code>${selected.id}</code></dd></div></dl>`;
     review=html`<section id="review" tabindex="-1"><div class="review-heading"><h2>${selected.subject}</h2>
@@ -81,7 +81,8 @@ export async function queue(env:Env,m:Member,url:URL,csrf:string) {
         <dl class="review-meta recipient"><div><dt>Recipient</dt><dd><code>${selected.to_addr}</code></dd></div></dl>
         <div>${unknown ? unknownStatus : ''} ${stamps(selected.policy_reasons)}</div>
       </div>
-      ${unknown ? deliveryMeta : ''}
+      ${unknown ? deliveryMeta : html`<dl class="review-meta"><div><dt>Sender</dt><dd>${selected.from_name} <code>${selected.from_addr}</code></dd></div></dl>`}
+      ${selected.agent_note ? html`<details><summary>Agent note (unverified)</summary><pre>${selected.agent_note}</pre></details>` : ''}
       ${recent ? envelope(recent.body_text,html`<div class="review-message-actions">
         <a href="${'/t/'+m.slug+'/console/messages/'+recent.id}">Latest inbound</a>
         <details><summary>Authentication and flags</summary><pre>${recent.entities}</pre></details></div>`) : ''}
