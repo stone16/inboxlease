@@ -31,8 +31,8 @@ export async function agentDocs(url:URL,apiHost:string) {
             Send a known <code>threadId</code> with a Reader token. See the
             <a href="${a2aSchemaPath}">machine reference</a> for request and response schemas.</p></section>
         <section><h2>Scopes and errors</h2>
-          <p>Reader grants read access. Worker grants read and draft access. OTP reader grants separate OTP access.
-             Each token is scoped to its workspace and selected domains. Tool discovery lists all eight tools.</p>
+          <p>Reader grants read access. Worker grants read and draft access. Syncer grants read and external sync access. OTP reader grants separate OTP access.
+             Each token is scoped to its workspace and selected domains. Tool discovery lists all tools.</p>
           <p>HTTP 401 means the token is missing, invalid, expired or revoked. Check JSON-RPC errors separately from
              tool results with <code>isError</code>. <code>SCOPE_DENIED</code> means a required scope is missing.
              <code>NOT_FOUND</code> can also mean a resource is outside the allowed scope.</p></section>

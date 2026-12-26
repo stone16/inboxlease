@@ -176,7 +176,7 @@ test('anonymous agent docs and the shipped CLI agree with the local workerd MCP 
   assert.deepEqual(reference.tools, result.tools.map(({ name, inputSchema, outputSchema }) =>
     ({ name, inputSchema, outputSchema })));
   assert.deepEqual(reference.tools.map(tool => tool.name).sort(),
-    ['claim_thread','get_otp','get_thread','list_threads','release_thread','resolve_thread','set_followup','submit_reply']);
+    ['claim_thread','get_otp','get_thread','list_threads','reconcile_thread_state','record_external_inbound','record_external_outbound','release_thread','resolve_thread','set_followup','submit_reply']);
 });
 
 test('A2A v1.0.1 JSON-RPC exposes only scoped, synchronous thread status', { timeout: 180_000 }, async t => {

@@ -47,6 +47,8 @@ Set `SUPPORT_EMAIL` for the domain activation empty state. A hosted integration 
 
 Apply Core migration `0007_security_limits.sql` through the Core D1 migration ledger before deploying this version. It preserves existing login tokens and outbound receipts. For daily send capacity, rows without a recorded attempt time are counted by their last update time.
 
+Apply `0008_external_sync.sql` after 0007 before deploying Core 0.1.8. Existing outbound rows default to `worker_email`. Enable Syncer tokens only after all Workers reading the database have upgraded, so every quota query excludes external mail.
+
 | Variable | Configuration |
 | --- | --- |
 | `LEAD_URL_PREFIX` | Optional. Set the HTTPS origin and literal path prefix, for example `https://admin.example/leads`. Core matches the exact origin and full path segments and accepts an optional `?lead=…` query on a lead link. Configure the prefix before switching versions if agents already use lead links. |

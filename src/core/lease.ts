@@ -21,6 +21,7 @@ export interface Thread extends Followup {
   id: string; tenant_id: string; domain_id: string; domain: string; subject: string;
   our_addr: string; counterparty: string; state: string; version: number; fence: number;
   lease_owner: string | null; lease_until: number | null; now: number; tainted: number;
+  last_actor:string|null; last_outbound_actor:string|null; last_outbound_at:number|null; updated_at:number;
   tags: string; priority: number; due_at: number | null; last_inbound_at: number | null;
 }
 

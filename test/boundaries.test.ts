@@ -33,7 +33,7 @@ it('freezes statement-level tenancy exemptions',()=>{
 });
 
 
-const tenantTable = /\b(?:FROM|JOIN|UPDATE|INTO)\s+(?:domains|memberships|threads|messages|outbound|tokens|otp_codes|webhooks|deliveries|audit_log)\b/i;
+const tenantTable = /\b(?:FROM|JOIN|UPDATE|INTO)\s+(?:domains|memberships|thread_external_refs|threads|messages|outbound|tokens|otp_codes|webhooks|deliveries|audit_log)\b/i;
 const preparedLiteral = /\.prepare\(\s*('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|\x60(?:\\.|[^\x60\\])*\x60)/g;
 const scopePredicate = /\b(?:WHERE|ON|AND)\s+(?:\w+\.)?tenant_id\s*=\s*\?\d*/i;
 

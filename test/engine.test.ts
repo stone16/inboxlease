@@ -1,3 +1,4 @@
+import { authenticate } from '../src/auth/bearer';
 import { env } from 'cloudflare:workers';
 import { applyD1Migrations } from 'cloudflare:test';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -32,7 +33,7 @@ const submitReply=(db:D1Database, principal:Principal, input:Parameters<typeof s
   submitReplyForHost(db,principal,input,base.APP_HOST);
 const setup = async () => {
   await applyD1Migrations(db,bindings.MIGRATIONS);
-  for (const table of ['deliveries','webhooks','otp_codes','audit_log','outbound','messages','threads','tokens','domains','tenants']) {
+  for (const table of ['deliveries','webhooks','otp_codes','audit_log','thread_external_refs','outbound','messages','threads','tokens','domains','tenants']) {
     await db.prepare('DELETE FROM '+table).run();
   }
   await db.batch([
@@ -54,7 +55,7 @@ const receive = async (wire: string, to='sales@shop-a.example', headers=new Head
 
 it('uses composite tenant and domain keys and rejects mixed OTP/send scopes',async()=>{
   const {results}=await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite_%' AND name!='d1_migrations' ORDER BY name").all<{name:string}>();
-  expect(results.map(row=>row.name)).toEqual(["audit_log","deliveries","domains","login_tokens","memberships","messages","otp_codes","outbound","sessions","tenants","threads","tokens","users","webhooks"]);
+  expect(results.map(row=>row.name)).toEqual(["audit_log","deliveries","domains","login_tokens","memberships","messages","otp_codes","outbound","sessions","tenants","thread_external_refs","threads","tokens","users","webhooks"]);
   await expect(db.prepare("INSERT INTO threads(id,tenant_id,domain_id,our_addr,counterparty,state,created_at,updated_at) VALUES ('cross','ten_b',?,'','', 'triaged',0,0)").bind(domA).run()).rejects.toThrow(/FOREIGN KEY/);
   for (const scopes of ['["otp:*","send:*"]','["\\u006ftp:*","send:*"]']) {
     await expect(db.prepare("INSERT INTO tokens(id,tenant_id,agent_name,secret_sha256,scopes,created_at) VALUES ('mixed','ten_a','worker','',?,0)").bind(scopes).run()).rejects.toThrow(/CHECK/);
@@ -63,7 +64,7 @@ it('uses composite tenant and domain keys and rejects mixed OTP/send scopes',asy
 
 it('upgrades pre-existing login tokens and outbound queue rows in place',async()=>{
   const previous=bindings.UPGRADE_DB;
-  await applyD1Migrations(previous,bindings.MIGRATIONS.slice(0,-1));
+  await applyD1Migrations(previous,bindings.MIGRATIONS.slice(0,6));
   await previous.batch([
     previous.prepare("INSERT INTO tenants(id,slug,plan,created_at) VALUES ('ten_old','old','self_hosted',0)"),
     previous.prepare("INSERT INTO domains(id,tenant_id,name,status,created_at,updated_at) VALUES (?,'ten_old','old.example','active',0,0)").bind(domA),
@@ -73,10 +74,15 @@ it('upgrades pre-existing login tokens and outbound queue rows in place',async()
       from_addr,to_addr,subject,body_text,based_on_version,provider_message_id,created_at,updated_at)
       VALUES ('out_old','ten_old',?,'thr_old','human','key','hash','unknown','sales@old.example',
       'buyer@customer.example','Synthetic subject','Synthetic body',0,'<old@customer.example>',0,unixepoch())`).bind(domA),
+    previous.prepare(`INSERT INTO outbound(id,tenant_id,domain_id,thread_id,created_by,idempotency_key,request_sha256,status,
+      from_addr,to_addr,subject,body_text,based_on_version,provider_message_id,created_at,updated_at)
+      SELECT 'repeat',tenant_id,domain_id,thread_id,created_by,'key2',request_sha256,'sent',
+        from_addr,to_addr,subject,body_text,0,provider_message_id,0,0 FROM outbound WHERE id='out_old'`),
     previous.prepare(`INSERT INTO login_tokens(id,email,ip_hmac,expires_at,created_at)
       VALUES ('old-token','owner@customer.example','old-hmac',unixepoch()+900,unixepoch())`),
   ]);
   await applyD1Migrations(previous,bindings.MIGRATIONS);
+  expect(await previous.prepare("SELECT count(*) n FROM outbound WHERE transport='worker_email' AND provider_message_id='<old@customer.example>'").first('n')).toBe(2);
   expect(await previous.prepare("SELECT send_reserved FROM login_tokens WHERE id='old-token'").first('send_reserved')).toBe(1);
   expect(await previous.prepare("SELECT status,provider_message_id,sending_started_at FROM outbound WHERE tenant_id='ten_old' AND id='out_old'").first())
     .toEqual({status:'unknown',provider_message_id:'<old@customer.example>',sending_started_at:null});
@@ -183,12 +189,11 @@ it('isolates OTP before archive, makes it single-consumer and physically purges 
   expect(await db.prepare("SELECT raw_purged FROM messages WHERE tenant_id='ten_a' AND id=?").bind(row.id).first('raw_purged')).toBe(1);
 });
 
-it('lists the stateless MCP tools and calls existing tools with untrusted HTML content',async()=>{
-  await receive(contact);
+async function mcpClient(scopes=p.scopes) {
   const token=id('tok');
   const secret=crypto.randomUUID().replaceAll('-','');
   await db.prepare("INSERT INTO tokens(id,tenant_id,agent_name,secret_sha256,scopes,created_at) VALUES (?,'ten_a','worker',?,?,0)")
-    .bind(token,await sha256(secret),JSON.stringify(p.scopes)).run();
+    .bind(token,await sha256(secret),JSON.stringify(scopes)).run();
   const rpc=async(method:string,params:Record<string,unknown>={})=>{
     const {ctx,pending}=tick();
     const request=new Request('https://api.mail-gw.example.net/mcp',{method:'POST',headers:{
@@ -201,8 +206,14 @@ it('lists the stateless MCP tools and calls existing tools with untrusted HTML c
     expect(body.error).toBeUndefined();
     return body.result!;
   };
+  return rpc;
+}
+
+it('lists the stateless MCP tools and calls existing tools with untrusted HTML content',async()=>{
+  await receive(contact);
+  const rpc=await mcpClient();
   const tools=await rpc('tools/list');
-  expect(tools.tools?.map(tool=>tool.name).sort()).toEqual(['claim_thread','get_otp','get_thread','list_threads','release_thread','resolve_thread','set_followup','submit_reply']);
+  expect(tools.tools?.map(tool=>tool.name).sort()).toEqual(['claim_thread','get_otp','get_thread','list_threads','reconcile_thread_state','record_external_inbound','record_external_outbound','release_thread','resolve_thread','set_followup','submit_reply']);
   const call=async(name:string,args:Record<string,unknown>={})=>(await rpc('tools/call',{name,arguments:args})).structuredContent!;
   await receive(contact,'sales@shop-b.example');
   const foreign=(await db.prepare("SELECT id FROM threads WHERE tenant_id='ten_b'").first<string>("id"))!;
@@ -288,6 +299,9 @@ it('checks domain burst, tenant burst, monthly hard ceiling and lease quota',asy
   await expect(checkInbound(db,'ten_a',domA,1024*1024*1024,'ten_a')).rejects.toMatchObject({level:'domain'});
   await db.prepare("DELETE FROM messages WHERE tenant_id='ten_a' AND id LIKE 'seed-%'").run();
   await seed(1499);
+  await db.prepare("UPDATE messages SET source='external_gmail',size_bytes=2000000 WHERE id LIKE 'seed-%'").run();
+  await expect(checkInbound(db,'ten_a',domA,1)).resolves.toBe(true);
+  await db.prepare("UPDATE messages SET source='cf_inbound',size_bytes=1 WHERE id LIKE 'seed-%'").run();
   await expect(receive(contact.replace('Quote request','Another request'))).resolves.toEqual(['mailbox quota exceeded']);
   await db.prepare("DELETE FROM messages WHERE tenant_id='ten_a' AND id LIKE 'seed-%'").run();
   await receive(contact.replace('Quote request','Second subject').replace('msg-one','msg-two'));
@@ -534,4 +548,210 @@ it.each([false,true])('uses actual new inbound after approval to resolve an unkn
   }
   await decideOutbound(db,human,{id:draft.outbound_id,version:await version(),decision:'confirm_sent'});
   expect(await db.prepare("SELECT state FROM threads WHERE tenant_id='ten_a' AND id=?").bind(thread).first('state')).toBe(newInbound?'triaged':'waiting_reply');
+});
+
+const external={domain:'shop-a.example',our_addr:'sales@shop-a.example',counterparty:'buyer@customer.example',
+  subject:'Quote request',body_text:'A synthetic reply',external_ref:'gmail:msg:1',external_thread_id:'gmail:abc',
+  rfc_message_id:'<sent@shop-a.example>',sent_at:100,transport:'external_gmail',actor:'owner:gmail:owner@example.net'};
+const incoming={domain:external.domain,external_thread_id:'gmail:abc',external_ref:'gmail:msg:2',
+  rfc_message_id:'<reply@customer.example>',subject:'Changed',body_text:'Follow up',received_at:200};
+async function syncClient(scopes=['read:'+domA,'sync:'+domA]) {
+  const rpc=await mcpClient(scopes);
+  return async(name:string,args:Record<string,unknown>)=>(await rpc('tools/call',{name,arguments:args})).structuredContent!;
+}
+
+it('requires explicit domain sync access and forbids OTP mixed with sync',async()=>{
+  const ordinary=await syncClient(p.scopes);
+  expect(await ordinary('record_external_outbound',external)).toMatchObject({code:'SCOPE_DENIED'});
+  const call=await syncClient();
+  expect(await call('record_external_outbound',{...external,domain:'shop-c.example',our_addr:'sales@shop-c.example'})).toMatchObject({code:'NOT_FOUND'});
+  await expect(insertToken(db,p.tenantId,{id:id('tok'),agent:'sync',hash:'',expiresAt:null,scopes:['sync:*','otp:'+domA]})).rejects.toThrow('INVALID_SCOPE');
+  expect(await call('record_external_inbound',incoming)).toMatchObject({code:'NOT_FOUND'});
+});
+
+it('keeps newer inbound visible across historical imports, deduplicates both keys and reconciles once',async()=>{
+  const call=await syncClient();
+  const sent=await call('record_external_outbound',external);
+  expect(sent).toMatchObject({deduplicated:false});
+  const thread_id=sent.thread_id;
+  const reply=await call('record_external_inbound',incoming);
+  expect(reply).toMatchObject({thread_id,deduplicated:false});
+  for (const alias of [undefined,'other']) {
+    expect(await call('record_external_outbound',{...external,external_ref:alias??external.external_ref})).toMatchObject({outbound_id:sent.outbound_id,deduplicated:true});
+    expect(await call('record_external_inbound',{...incoming,external_ref:alias??incoming.external_ref})).toMatchObject({message_id:reply.message_id,deduplicated:true});
+  }
+  expect(await call('record_external_outbound',{...external,body_text:'Changed'})).toMatchObject({code:'IDEMPOTENCY_MISMATCH'});
+  await call('record_external_outbound',{...external,external_ref:'older',rfc_message_id:undefined,sent_at:90,actor:'script:outreach:shop',transport:'external_outreach'});
+  const detail=await call('get_thread',{thread_id});
+  expect(detail).toMatchObject({thread:{state:'triaged',last_outbound_at:100,last_outbound_actor:external.actor,last_inbound_at:200,has_inflight_outbound:false},
+    messages:[{direction:'in'},{direction:'out',actor:external.actor,transport:external.transport,provider_message_id:external.rfc_message_id,sent_at:new Date(100000).toISOString()},{direction:'out'}]});
+  expect(JSON.stringify(detail.messages)).toContain('<<<EXTERNAL_EMAIL');
+  expect(await call('list_threads',{updated_after:253402300799})).toMatchObject({threads:[]});
+  const close={thread_id,expected_version:3,outcome:'resolved',reason:'Done'};
+  expect(await call('reconcile_thread_state',{...close,expected_version:2})).toMatchObject({code:'STALE_CONTEXT'});
+  for(let i=0;i<2;i++) expect(await call('reconcile_thread_state',close)).toMatchObject({state:'resolved',version:4});
+  expect(await db.prepare('SELECT count(*) n FROM audit_log WHERE thread_id=?').bind(thread_id).first('n')).toBe(4);
+});
+
+it('matches inbound by sent provider ID across subject changes and retains the last sender',async()=>{
+  const call=await syncClient();
+  const {thread_id}=await call('record_external_outbound',external);
+  await receive(contact.replace('Subject: Quote request','In-Reply-To: '+external.rfc_message_id+'\nSubject: Different'));
+  expect(await call('get_thread',{thread_id})).toMatchObject({thread:{state:'triaged',message_count:1,last_actor:'system',last_outbound_actor:external.actor}});
+});
+
+async function heldReply(thread_id:string) {
+  const lease=await claim(db,p,thread_id,300) as {fence:number;version:number};
+  const request={thread_id,fence:lease.fence,based_on_version:lease.version,idempotency_key:'synthetic',body_text:'Draft'};
+  const {outbound_id}=await submitReply(db,p,request);
+  return {outbound_id,request};
+}
+
+it.each(['held','queued','sending','unknown'])('protects %s during backfill and blocks reconciliation',async status=>{
+  await receive(contact);
+  const thread_id=(await db.prepare('SELECT id FROM threads').first<string>('id'))!;
+  const {outbound_id,request}=await heldReply(thread_id);
+  expect(await db.prepare('SELECT created_by FROM outbound').first('created_by')).toBe('agent:worker');
+  await db.prepare("UPDATE outbound SET created_by='worker',status=?").bind(status).run();
+  expect(await submitReply(db,p,request)).toMatchObject({outbound_id});
+  const call=await syncClient();
+  const created=await db.prepare('SELECT created_at FROM outbound').first<number>('created_at');
+  const old=await call('record_external_outbound',{...external,thread_id});
+  expect(old).toMatchObject({conflict:status});
+  const detail=await call('get_thread',{thread_id});
+  expect(detail).toMatchObject({thread:{has_inflight_outbound:true,state:'needs_approval'}});
+  expect(await call('reconcile_thread_state',{thread_id,expected_version:(detail.thread as {version:number}).version,
+    outcome:'ignored',reason:'Handled'})).toMatchObject({code:'OUTBOUND_IN_FLIGHT'});
+  const fresh=await call('record_external_outbound',{...external,external_ref:'new',rfc_message_id:undefined,sent_at:created});
+  const cancelled=status==='held';
+  expect(fresh).toMatchObject({thread_id,conflict:cancelled?null:status});
+  expect(await db.prepare('SELECT status,superseded_by FROM outbound WHERE id=?').bind(outbound_id).first())
+    .toEqual({status:cancelled?'cancelled':status,superseded_by:cancelled?fresh.outbound_id:null});
+  expect(await call('get_thread',{thread_id})).toMatchObject({thread:{has_inflight_outbound:!cancelled,
+    state:cancelled?'waiting_reply':'needs_approval'},outbound:expect.arrayContaining([expect.objectContaining({
+      created_by:'agent:worker',transport:'worker_email',decided_by:null,superseded_by:cancelled?fresh.outbound_id:null})])});
+});
+
+it('excludes 20 external sends from free daily quota and the sole global Worker slot',async()=>{
+  const call=await syncClient(['sync:*','read:*']);
+  const sent_at=Math.floor(Date.now()/1000);
+  const {thread_id}=await call('record_external_outbound',{...external,sent_at});
+  for(let n=1;n<20;n++) {
+    expect(await call('record_external_outbound',{...external,transport:'external_cf_api',actor:'script:outreach:shop',
+      external_thread_id:undefined,external_ref:'cf:'+n,thread_id,rfc_message_id:undefined,sent_at})).toMatchObject({deduplicated:false});
+  }
+  const {outbound_id}=await heldReply(String(thread_id));
+  await decideOutbound(db,{tenantId:p.tenantId,userId:'owner'},{id:outbound_id,version:0,decision:'approve'});
+  const send=vi.fn(async()=>({messageId:'<native@shop-a.example>'}));
+  await dispatchOne({...base,MAX_GLOBAL_SENDS_PER_DAY:'1',EMAIL:{send} as unknown as SendEmail},p.tenantId,outbound_id);
+  expect(send).toHaveBeenCalledOnce();
+  expect(await call('get_thread',{thread_id})).toMatchObject({thread:{last_outbound_actor:'agent:worker'}});
+  expect(await call('record_external_outbound',{...external,external_ref:'copy',rfc_message_id:'<native@shop-a.example>'}))
+    .toMatchObject({outbound_id,deduplicated:true});
+});
+
+it('rolls back racing first imports and rejects unanchored or sensitive inbound',async()=>{
+  const call=await syncClient();
+  const results=await Promise.all([call('record_external_outbound',external),call('record_external_outbound',external)]);
+  expect(results.map(r=>r.deduplicated).sort()).toEqual([false,true]);
+  expect(await db.prepare('SELECT count(*) n FROM threads').first('n')).toBe(1);
+  expect(await call('record_external_inbound',{...incoming,external_thread_id:undefined,in_reply_to:external.rfc_message_id}))
+    .toMatchObject({code:'NOT_FOUND'});
+  expect(await call('record_external_inbound',{...incoming,body_text:'verification code 123456'})).toMatchObject({code:'SENSITIVE_CONTENT'});
+  expect(await call('record_external_inbound',{...incoming,received_at:99,thread_id:results[0].thread_id,external_thread_id:undefined}))
+    .toMatchObject({deduplicated:false});
+  expect(await call('list_threads',{state:['waiting_reply'],updated_after:0})).toMatchObject({threads:[{last_inbound_at:99,last_outbound_at:100}]});
+});
+
+it('refuses a stored mixed sync/OTP bearer and accepts a separately issued sync token',async()=>{
+  const token=id('tok'), secret=crypto.randomUUID().replaceAll('-','');
+  const request=new Request('https://api.example/mcp',{headers:{Authorization:'Bearer ilk_'+token+'_'+secret}});
+  await insertToken(db,p.tenantId,{id:token,agent:'import',hash:await sha256(secret),scopes:['sync:'+domA],expiresAt:null});
+  expect(await authenticate(request,db)).toMatchObject({scopes:['sync:'+domA]});
+  await db.prepare('UPDATE tokens SET scopes=? WHERE id=?').bind(JSON.stringify(['otp:*','sync:'+domA]),token).run();
+  expect(await authenticate(request,db)).toBeNull();
+});
+
+it('requires fresh human review when a new external inbound arrives after approval',async()=>{
+  const call=await syncClient();
+  const {thread_id}=await call('record_external_outbound',external);
+  const {outbound_id}=await heldReply(String(thread_id));
+  const human={tenantId:p.tenantId,userId:'owner'};
+  await decideOutbound(db,human,{id:outbound_id,version:0,decision:'approve'});
+  expect(await call('record_external_inbound',{...incoming,received_at:Math.floor(Date.now()/1000)}))
+    .toMatchObject({thread_id,conflict:'held'});
+  expect(await call('get_thread',{thread_id})).toMatchObject({thread:{state:'needs_approval',has_inflight_outbound:true}});
+  await expect(decideOutbound(db,human,{id:outbound_id,version:2,decision:'approve'})).rejects.toThrow('NEW_INBOUND_REVIEW_REQUIRED');
+  expect(await decideOutbound(db,human,{id:outbound_id,version:2,decision:'approve',reviewedInbound:true})).toMatchObject({status:'queued'});
+});
+
+it('resolves changed subjects by References and gives a registered thread priority over other headers',async()=>{
+  const call=await syncClient();
+  const first=await call('record_external_outbound',external);
+  const second=await call('record_external_outbound',{...external,external_ref:'second',external_thread_id:'gmail:b',
+    subject:'Other',rfc_message_id:'<other@example.net>'});
+  expect(second.thread_id).toBeTruthy();
+  expect(second.thread_id).not.toBe(first.thread_id);
+  const changed={...external,external_ref:'changed',subject:'Other',rfc_message_id:undefined,references:[external.rfc_message_id]};
+  expect(await call('record_external_outbound',{...changed,external_thread_id:undefined})).toMatchObject({thread_id:first.thread_id});
+  expect(await call('record_external_outbound',{...changed,external_ref:'mapped',external_thread_id:'gmail:b'})).toMatchObject({thread_id:second.thread_id});
+  expect(await call('record_external_outbound',{...changed,thread_id:second.thread_id})).toMatchObject({code:'THREAD_MISMATCH'});
+});
+
+it('ESDlife regression: draft-only Gmail replies never advance the thread',async()=>{
+  await receive(contact);
+  const rpc=await mcpClient(['sync:'+domA]);
+  const thread=()=>db.prepare("SELECT id,state,last_inbound_at,last_outbound_at,version FROM threads WHERE tenant_id='ten_a'")
+    .first<{id:string;last_inbound_at:number}>();
+  const before=await thread();
+  expect(before).toMatchObject({state:'triaged',last_outbound_at:null});
+  const reply={...external,thread_id:before!.id,sent_at:before!.last_inbound_at+1};
+  const record=(args:Record<string,unknown>)=>rpc('tools/call',{name:'record_external_outbound',arguments:args});
+  for (const marker of [{labelIds:['DRAFT']},{is_draft:true},{status:'draft'},{sent:false},{sent_at:undefined}]) {
+    expect(await record({...reply,...marker})).toMatchObject({isError:true});
+    expect(await thread()).toEqual(before);
+    expect(await db.prepare("SELECT count(*) n FROM outbound WHERE tenant_id='ten_a'").first('n')).toBe(0);
+  }
+  expect(await record(reply)).toMatchObject({structuredContent:{thread_id:before!.id,deduplicated:false}});
+  expect(await thread()).toMatchObject({state:'waiting_reply',last_outbound_at:reply.sent_at});
+});
+
+it.each(['held','unknown'])('keeps %s review actionable after Gmail history predating native inbound',async status=>{
+  const call=await syncClient();
+  const {thread_id}=await call('record_external_outbound',external);
+  await receive(contact);
+  const {outbound_id}=await heldReply(String(thread_id));
+  if (status==='unknown') await db.prepare("UPDATE outbound SET status='unknown' WHERE id=?").bind(outbound_id).run();
+  expect(await call('record_external_inbound',incoming)).toMatchObject({thread_id,conflict:status});
+  const detail=await call('get_thread',{thread_id});
+  expect(detail).toMatchObject({thread:{state:'needs_approval',message_count:2,has_inflight_outbound:true}});
+  expect((detail.thread as {last_inbound_at:number}).last_inbound_at).toBeGreaterThan(incoming.received_at);
+  await expect(claim(db,p,String(thread_id),300)).rejects.toMatchObject({code:'OUTBOUND_IN_FLIGHT',retryable:false});
+  await expect(decideOutbound(db,{tenantId:p.tenantId,userId:'owner'},{id:outbound_id,version:0,
+    decision:status==='held'?'reject':'void',note:'Reviewed'})).resolves.toMatchObject({status:status==='held'?'rejected':'cancelled'});
+});
+
+it('rejects tenant-wide sync key collisions across domains without retrying or revealing a thread',async()=>{
+  const call=await syncClient(['sync:*']);
+  const first=await call('record_external_outbound',external);
+  expect(first.thread_id).toBeTruthy();
+  const other=await syncClient(['sync:'+domC]);
+  const mail={...external,domain:'shop-c.example',our_addr:'sales@shop-c.example'};
+  for (const variant of [{external_thread_id:'gmail:other'},{external_ref:'gmail:msg:other'}]) {
+    const result=await other('record_external_outbound',{...mail,...variant});
+    expect(result).toMatchObject({code:'SYNC_CONFLICT',retryable:false,details:{}});
+    expect(JSON.stringify(result)).not.toContain(first.thread_id);
+  }
+  expect(await db.prepare('SELECT count(*) n FROM threads WHERE domain_id=?').bind(domC).first('n')).toBe(0);
+});
+
+it('excludes OTP threads from both header and subject matching',async()=>{
+  await receive(contact);
+  await db.prepare(`UPDATE threads SET tags='["otp"]',state='ignored'`).run();
+  const call=await syncClient();
+  const saved=await call('record_external_outbound',{...external,in_reply_to:'<msg-one@customer.example>'});
+  expect(saved).toMatchObject({deduplicated:false});
+  expect(await db.prepare("SELECT state,last_outbound_at FROM threads WHERE tags LIKE '%otp%'").first())
+    .toEqual({state:'ignored',last_outbound_at:null});
+  expect(await db.prepare('SELECT count(*) n FROM threads').first('n')).toBe(2);
 });

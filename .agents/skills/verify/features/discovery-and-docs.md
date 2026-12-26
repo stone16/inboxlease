@@ -5,7 +5,7 @@ Anonymous discovery and health endpoints expose InboxLease's API liveness, machi
 ## Sub-features
 
 - `api-healthz` returns `200 ok` on the API host.
-- `app-discovery` serves `/llms.txt`, `/docs/mcp-schema.json` (8 tools), and `/docs/a2a-schema.json` on the APP host.
+- `app-discovery` serves `/llms.txt`, `/docs/mcp-schema.json` (11 tools), and `/docs/a2a-schema.json` on the APP host.
 - `agent-card` serves `/.well-known/agent-card.json` advertising `thread_status_lookup` on the API host.
 - `console-auth-and-csrf` redirects unauthenticated `/console/threads` requests (`303` to `/auth/login`) and rejects `POST /auth/login` without a valid CSRF token (`403`).
 

@@ -24,12 +24,12 @@ export class InboundThrottled extends Error {
 export async function checkInbound(db: D1Database, tenantId: string, domainId: string, size: number, elevatedTenants?: string) {
   const limits = await tenantLimits(db, tenantId);
   const stats = await db.prepare(`SELECT
-    (SELECT count(*) FROM messages WHERE tenant_id=?1 AND domain_id=?2 AND received_at>unixepoch()-600) AS dn,
-    (SELECT total(size_bytes) FROM messages WHERE tenant_id=?1 AND domain_id=?2 AND received_at>unixepoch()-600) AS db,
-    (SELECT count(*) FROM messages WHERE tenant_id=?1 AND received_at>unixepoch()-600) AS tn,
-    (SELECT total(size_bytes) FROM messages WHERE tenant_id=?1 AND received_at>unixepoch()-600) AS tb,
+    (SELECT count(*) FROM messages WHERE tenant_id=?1 AND source='cf_inbound' AND domain_id=?2 AND received_at>unixepoch()-600) AS dn,
+    (SELECT total(size_bytes) FROM messages WHERE tenant_id=?1 AND source='cf_inbound' AND domain_id=?2 AND received_at>unixepoch()-600) AS db,
+    (SELECT count(*) FROM messages WHERE tenant_id=?1 AND source='cf_inbound' AND received_at>unixepoch()-600) AS tn,
+    (SELECT total(size_bytes) FROM messages WHERE tenant_id=?1 AND source='cf_inbound' AND received_at>unixepoch()-600) AS tb,
     CASE WHEN ?3 IS NULL THEN 0 ELSE
-      (SELECT count(*) FROM messages WHERE tenant_id=?1 AND received_at>=?4) END AS mn`)
+      (SELECT count(*) FROM messages WHERE tenant_id=?1 AND source='cf_inbound' AND received_at>=?4) END AS mn`)
     .bind(tenantId, domainId, limits.inboundMonth, limits.month)
     .first<{dn: number; db: number; tn: number; tb: number; mn: number}>();
   if (!stats) throw new Error('Inbound counts unavailable');
@@ -68,7 +68,8 @@ export async function activateDomain(db:D1Database,tenantId:string,id:string,nam
 export async function insertToken(db:D1Database,tenantId:string,token:{
   id:string;agent:string;hash:string;scopes:string[];expiresAt:number|null;
 }) {
-  if (!token.scopes.length || token.scopes.some(scope=>!/^(?:read|draft|otp):(?:\*|dom_[0-9A-Z]{26})$/.test(scope))) {
+  if (!token.scopes.length || (token.scopes.some(s=>s.startsWith('otp:')) && token.scopes.some(s=>s.startsWith('sync:'))) ||
+       token.scopes.some(scope=>!/^(?:read|draft|sync|otp):(?:\*|dom_[0-9A-Z]{26})$/.test(scope))) {
     throw new ToolError('INVALID_SCOPE');
   }
   const limits=await tenantLimits(db,tenantId);
