@@ -3,14 +3,17 @@ import { ToolError, type Principal } from '../shared/tenancy';
 import { findThread, threadGuard, threadKey } from './lease';
 import { fanout, ready } from './outbox';
 import { holdReasons, replySubject, subjectKey } from './policy';
-import { tenantLimits } from './quota';
+import { outboundCount, tenantLimits } from './quota';
+
+export const creatorActor = `CASE WHEN instr(created_by,':')=0 THEN 'agent:'||created_by ELSE created_by END`;
+export const inflightStatus = `status IN ('held','queued','sending','unknown')`;
 
 export async function claim(db: D1Database, p: Principal, thread: string, seconds: number, fence?: number) {
   const limits = await tenantLimits(db,p.tenantId);
   const result = await db.prepare(`UPDATE threads AS t SET state='claimed',lease_owner=?4,lease_until=unixepoch()+?5,
     fence=fence+CASE WHEN ?6 IS NULL THEN 1 ELSE 0 END,
     version=version+CASE WHEN ?6 IS NULL THEN 1 ELSE 0 END,updated_at=unixepoch(),last_actor='agent:'||?4
-    WHERE ${threadGuard('draft')} AND (
+    WHERE ${threadGuard()} AND (
       (?6 IS NOT NULL AND t.state='claimed' AND t.lease_owner=?4 AND t.fence=?6 AND t.lease_until>=unixepoch())
       OR (?6 IS NULL AND (t.state IN ('triaged','waiting_reply') OR (t.state='claimed' AND t.lease_until<unixepoch()))
         AND NOT EXISTS(SELECT 1 FROM outbound WHERE tenant_id=?2 AND thread_id=?1 AND status IN ('held','unknown'))
@@ -41,7 +44,7 @@ export async function finishLease(db: D1Database, p: Principal, input: {
   const results = await db.batch([
     db.prepare(`INSERT INTO audit_log(id,tenant_id,at,actor,action,domain_id,thread_id,detail)
       SELECT ?4,t.tenant_id,unixepoch(),?5,?6,t.domain_id,t.id,?7 FROM threads t
-      WHERE ${threadGuard('draft')} AND t.state='claimed' AND t.lease_owner=?8
+      WHERE ${threadGuard()} AND t.state='claimed' AND t.lease_owner=?8
       AND t.fence=?9 AND t.lease_until>=unixepoch() AND t.version=?10`)
       .bind(...threadKey(p,row.id),credential,actor,input.outcome ? 'thread.resolve' : 'thread.release',
         JSON.stringify({note:input.reason ?? input.note}),p.agent,input.fence,row.version),
@@ -93,7 +96,7 @@ export async function submitReply(db: D1Database, p: Principal, input: {
       db.prepare(`INSERT INTO outbound(id,tenant_id,domain_id,thread_id,created_by,idempotency_key,request_sha256,status,
         from_addr,to_addr,subject,body_text,in_reply_to,references_hdr,based_on_version,policy_reasons,created_at,updated_at)
         SELECT ?4,t.tenant_id,t.domain_id,t.id,'agent:'||?5,?6,?7,'held',t.our_addr,t.counterparty,?8,?9,?10,?11,t.version,?12,unixepoch(),unixepoch()
-        FROM threads t WHERE ${threadGuard('draft')} AND t.state='claimed' AND t.lease_owner=?5
+        FROM threads t WHERE ${threadGuard()} AND t.state='claimed' AND t.lease_owner=?5
         AND t.fence=?13 AND t.lease_until>=unixepoch() AND t.version=?14
         AND (?15 IS NULL OR ${outboundCount('?2','?16')}<?15)
         AND (?17 IS NULL OR ${outboundCount('?2','?18')}<?17)
@@ -117,7 +120,7 @@ export async function submitReply(db: D1Database, p: Principal, input: {
   const concurrentReplay = await previous();
   if (concurrentReplay) return concurrentReplay;
   const inflight = await db.prepare(`SELECT id AS outbound_id,status FROM outbound WHERE tenant_id=? AND thread_id=?
-    AND status IN ('held','queued','sending','unknown')`).bind(p.tenantId,row.id).first();
+    AND ${inflightStatus}`).bind(p.tenantId,row.id).first();
   if (inflight) throw new ToolError('OUTBOUND_IN_FLIGHT',inflight);
   const current = await findThread(db,p,row.id);
   if (!current) throw new ToolError('NOT_FOUND');
@@ -125,8 +128,8 @@ export async function submitReply(db: D1Database, p: Principal, input: {
       (current.lease_until ?? 0)<current.now) throw new ToolError('LEASE_LOST');
   if (current.version!==input.based_on_version) throw new ToolError('STALE_CONTEXT');
   const counts = await db.prepare(`SELECT
-    (SELECT count(*) FROM outbound WHERE tenant_id=?1 AND created_at>=?2 AND transport='worker_email' AND status NOT IN ('rejected','cancelled')) AS month_count,
-    (SELECT count(*) FROM outbound WHERE tenant_id=?1 AND created_at>=?3 AND transport='worker_email' AND status NOT IN ('rejected','cancelled')) AS day_count,
+    ${outboundCount('?1','?2')} AS month_count,
+    ${outboundCount('?1','?3')} AS day_count,
     (SELECT count(*) FROM outbound WHERE tenant_id=?1 AND transport='worker_email' AND created_by IN (?4,'agent:'||?4) AND created_at>unixepoch()-3600) AS agent_count`)
     .bind(p.tenantId,limits.month,limits.day,p.agent).first<{month_count:number;day_count:number;agent_count:number}>();
   if (counts && limits.outboundMonth!==null && counts.month_count>=limits.outboundMonth) throw new ToolError('QUOTA_EXCEEDED',{metric:'outbound_month'});
@@ -137,9 +140,6 @@ export async function submitReply(db: D1Database, p: Principal, input: {
 type Human = {tenantId:string;userId:string};
 type HumanSend = {idempotency_key:string;body_text:string;acknowledged:boolean};
 export type Category = 'primary' | 'updates';
-
-const outboundCount = (tenant:string, since:string) =>
-  `(SELECT count(*) FROM outbound WHERE tenant_id=${tenant} AND created_at>=${since} AND transport='worker_email' AND status NOT IN ('rejected','cancelled'))`;
 
 async function previousHumanSend(db:D1Database,tenant:string,actor:string,key:string,hash:string) {
   const receipt=await db.prepare(`SELECT thread_id,id AS outbound_id,request_sha256 FROM outbound
@@ -231,7 +231,7 @@ export async function humanReply(db:D1Database,human:Human,input:HumanSend & {
     if (!row || row.domain_status!=='active') throw new ToolError('NOT_FOUND');
     if (!mailbox(row.our_addr) || !mailbox(row.counterparty) || row.our_addr===loginFrom?.toLowerCase() || row.our_addr===row.counterparty) throw new ToolError('INVALID_ADDRESS');
     const inflight=await db.prepare(`SELECT id AS outbound_id,status FROM outbound WHERE tenant_id=? AND thread_id=?
-      AND status IN ('held','queued','sending','unknown')`).bind(tenant,thread).first();
+      AND ${inflightStatus}`).bind(tenant,thread).first();
     if (inflight) throw new ToolError('OUTBOUND_IN_FLIGHT',inflight);
     if (row.version!==input.version) throw new ToolError('STALE_CONTEXT');
     if (row.state==='claimed' && (row.lease_until ?? row.now)>=row.now) throw new ToolError('LEASE_CONFLICT');
@@ -273,7 +273,7 @@ export async function humanReply(db:D1Database,human:Human,input:HumanSend & {
       WHERE t.tenant_id=?10 AND t.id=?11 AND t.version=?12 AND d.status='active'
       AND (t.state IN ('triaged','waiting_reply','resolved','ignored') OR (t.state='claimed' AND t.lease_until<unixepoch()))
       AND NOT EXISTS (SELECT 1 FROM outbound WHERE tenant_id=?10 AND
-        ((thread_id=?11 AND status IN ('held','queued','sending','unknown')) OR (created_by=?2 AND idempotency_key=?3)))
+        ((thread_id=?11 AND ${inflightStatus}) OR (created_by=?2 AND idempotency_key=?3)))
       AND (?13 IS NULL OR ${outboundCount('?10','?14')}<?13)
       AND (?15 IS NULL OR ${outboundCount('?10','?16')}<?15)`)
       .bind(out,actor,input.idempotency_key,hash,subject,input.body_text,replyId || null,references.join(' ') || null,
@@ -390,7 +390,7 @@ export async function settleSend(db: D1Database,row: SendingRow,status: 'queued'
     statements.push(db.prepare(`UPDATE threads SET
       state=CASE WHEN ?1='unknown' THEN 'needs_approval' WHEN ?1='failed' THEN 'triaged' ELSE state END,
       last_outbound_at=CASE WHEN ?1='sent' THEN unixepoch() ELSE last_outbound_at END,
-      last_outbound_actor=CASE WHEN ?1='sent' THEN (SELECT CASE WHEN instr(created_by,':')=0 THEN 'agent:'||created_by ELSE created_by END
+      last_outbound_actor=CASE WHEN ?1='sent' THEN (SELECT ${creatorActor}
         FROM outbound WHERE tenant_id=threads.tenant_id AND id=?6) ELSE last_outbound_actor END,
       tags=CASE WHEN ?1='failed' AND NOT EXISTS(SELECT 1 FROM json_each(tags) WHERE value=?2)
         THEN json_insert(tags,'$[#]',?2) ELSE tags END,
@@ -457,7 +457,7 @@ export async function decideOutbound(db:D1Database, human:{tenantId:string;userI
           WHERE tenant_id=?2 AND thread_id=?4 ORDER BY rowid DESC LIMIT 1),'') END)
       THEN 'triaged' ELSE 'waiting_reply' END,
       last_outbound_at=CASE WHEN ?1='sent' THEN unixepoch() ELSE last_outbound_at END,
-      last_outbound_actor=CASE WHEN ?1='sent' THEN (SELECT CASE WHEN instr(created_by,':')=0 THEN 'agent:'||created_by ELSE created_by END
+      last_outbound_actor=CASE WHEN ?1='sent' THEN (SELECT ${creatorActor}
         FROM outbound WHERE tenant_id=threads.tenant_id AND id=?6) ELSE last_outbound_actor END,
       version=version+1,updated_at=unixepoch(),last_actor=?3,lease_owner=NULL,lease_until=NULL
       WHERE tenant_id=?2 AND id=?4 AND EXISTS(SELECT 1 FROM audit_log WHERE tenant_id=?2 AND id=?5)`)
@@ -495,7 +495,7 @@ export async function manageThread(db:D1Database,human:{tenantId:string;userId:s
       FROM threads t WHERE t.tenant_id=?5 AND t.id=?6 AND t.version=?7 AND
       ((?3='force_release' AND t.state='claimed') OR (?3='close' AND t.state NOT IN ('resolved','ignored')
         AND NOT EXISTS (SELECT 1 FROM outbound o WHERE o.tenant_id=?5 AND o.thread_id=t.id
-          AND o.status IN ('held','queued','sending','unknown'))))`)
+          AND o.${inflightStatus})))`)
       .bind(audit,actor,input.action,input.reason,tenant,input.id,input.version),
     db.prepare(`UPDATE threads SET state=CASE WHEN ?1='close' THEN 'resolved'
       WHEN last_outbound_at>=COALESCE(last_inbound_at,0) THEN 'waiting_reply' ELSE 'triaged' END,
@@ -507,8 +507,6 @@ export async function manageThread(db:D1Database,human:{tenantId:string;userId:s
   if (!receipt.meta.changes) throw new ToolError('STALE_CONTEXT');
 }
 
-const inflight = `status IN ('held','queued','sending','unknown')`;
-
 export async function reconcileThread(db:D1Database,p:Principal,input:{
   thread_id:string;expected_version:number;outcome:'resolved'|'ignored';reason:string;
 }) {
@@ -519,8 +517,8 @@ export async function reconcileThread(db:D1Database,p:Principal,input:{
   const [,changed]=await db.batch([
     db.prepare(`INSERT INTO audit_log(id,tenant_id,at,actor,action,domain_id,thread_id,detail)
       SELECT ?4,t.tenant_id,unixepoch(),?5,'thread.reconcile',t.domain_id,t.id,?6 FROM threads t
-      WHERE ${threadGuard('sync')} AND t.version=?7
-      AND NOT EXISTS(SELECT 1 FROM outbound WHERE tenant_id=?2 AND thread_id=?1 AND ${inflight})`)
+      WHERE ${threadGuard()} AND t.version=?7
+      AND NOT EXISTS(SELECT 1 FROM outbound WHERE tenant_id=?2 AND thread_id=?1 AND ${inflightStatus})`)
       .bind(...key,audit,actor,detail,input.expected_version),
     db.prepare(`UPDATE threads SET state=?1,last_actor=?2,lease_owner=NULL,lease_until=NULL,
       version=version+1,updated_at=unixepoch() WHERE tenant_id=?3 AND id=?4
@@ -578,7 +576,7 @@ export async function appendExternal(db:D1Database,m:SyncMail) {
         lease_owner=NULL,lease_until=NULL WHERE tenant_id=?1 AND id=?3 AND ${credential}
         AND ?4>=coalesce(last_outbound_at,0)
         AND (?4>=coalesce(last_inbound_at,0) OR state='needs_approval')
-        AND NOT EXISTS(SELECT 1 FROM outbound WHERE tenant_id=?1 AND thread_id=?3 AND ${inflight})`)
+        AND NOT EXISTS(SELECT 1 FROM outbound WHERE tenant_id=?1 AND thread_id=?3 AND ${inflightStatus})`)
         .bind(...key,at),
       db.prepare(`UPDATE threads SET last_outbound_at=max(coalesce(last_outbound_at,0),?4),
         last_outbound_actor=CASE WHEN ?4>=coalesce(last_outbound_at,0) THEN ?5 ELSE last_outbound_actor END,
@@ -601,7 +599,7 @@ export async function appendExternal(db:D1Database,m:SyncMail) {
         .bind(...key,at,+m.tainted),
     );
   }
-  statements.push(db.prepare(`SELECT status FROM outbound WHERE tenant_id=? AND thread_id=? AND ${inflight}`).bind(tenant,thread));
+  statements.push(db.prepare(`SELECT status FROM outbound WHERE tenant_id=? AND thread_id=? AND ${inflightStatus}`).bind(tenant,thread));
   const results=await db.batch<{status:string}>(statements);
   if (!results[0].meta.changes) return null;
   return {thread_id:thread,...(transport?{outbound_id:target}:{message_id:target}),deduplicated:false,

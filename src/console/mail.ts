@@ -1,3 +1,4 @@
+import { threadStates } from '../core/lease';
 import type { Member } from '../auth/identity';
 import { randomToken } from '../auth/security';
 import { leadAdminUrl,mailbox } from '../shared/safety';
@@ -9,7 +10,6 @@ import { csrfField,displayWord,html,envelope,date,time,jsonStrings } from './htm
 
 export type SendForm = {key:string;body:string;fromLocal?:string;domain?:string;to?:string;subject?:string;error?:ToolError};
 const keys=['mailbox','category','tag','state','q','domain','agent','after','topic','flag'];
-const states=['triaged','claimed','needs_approval','waiting_reply','resolved','ignored'];
 const filterLabels:Record<string,string>={mailbox:'Mailbox',category:'Category',tag:'Tag',state:'State',q:'Search',
   domain:'Domain',agent:'Agent',after:'After',topic:'Topic',flag:'Message signal'};
 const categories=['primary','updates'];
@@ -152,7 +152,7 @@ export async function mail(env:Env,member:Member,base:string,url:URL,csrf:string
         <label>Mailbox <select name="mailbox"><option value="">All mail</option>${options(withSelection(addressNames,'mailbox'),params.get('mailbox'))}</select></label>
         <label>Category <select name="category"><option value="">All categories</option>${options(categories,params.get('category'),true)}</select></label>
         <label>Tag <select name="tag"><option value="">All tags</option>${options(withSelection(tagNames,'tag'),params.get('tag'))}</select></label>
-        <label>State <select name="state"><option value="">All states</option>${signalOptions(Object.fromEntries(states.map(state=>[state,stateWord(state)])),params.get('state'))}</select></label>
+        <label>State <select name="state"><option value="">All states</option>${signalOptions(Object.fromEntries(threadStates.map(state=>[state,stateWord(state)])),params.get('state'))}</select></label>
         <label>Topic <select name="topic"><option value="">All topics</option>${signalOptions(topics,params.get('topic'))}</select></label>
         <label>Message signal <select name="flag"><option value="">Any signal</option>${signalOptions(attributes,params.get('flag'))}</select></label>
         <label>Search <input name="q" maxlength="100" value="${params.get('q') ?? ''}"></label>
@@ -188,10 +188,6 @@ function signalBadges(row:Signals) {
   return jsonStrings(row.attribute_list).filter(flag=>flag==='attached' || flag==='replied').map(flag=>
     html`<span>${glyph(signalIcon[flag])}<span class="sr-only">${attributes[flag]}</span></span>`);
 }
-const topicAliases:Record<keyof typeof topics,string[]>={
-  verification:['verification','otp'],billing:['billing','invoice'],sales:['lead','sales'],
-  support:['support','refund'],alert:['notification','alert'],newsletter:['newsletter','digest'],
-};
 function badges(row:Signals,list=false) {
   const flags=jsonStrings(row.attribute_list).filter((flag):flag is keyof typeof attributes=>Object.hasOwn(attributes,flag));
   const labels=jsonStrings(row.topic_list).filter((label):label is keyof typeof topics=>Object.hasOwn(topics,label));

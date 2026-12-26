@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { version } from '../../../package.json';
 import { authenticate } from '../../auth/bearer';
-import { threadGuard, threadKey } from '../../core/lease';
+import { threadGuard, threadKey, threadStates } from '../../core/lease';
 import { sha256 } from '../../shared/safety';
 
 export const cardPath='/.well-known/agent-card.json';
@@ -17,7 +17,7 @@ const threadInput=z.strictObject({threadId:z.string().min(1).max(254)});
 const threadOutput=z.discriminatedUnion('found',[
   z.strictObject({found:z.literal(false)}),
   z.strictObject({found:z.literal(true),threadId:threadInput.shape.threadId,
-    state:z.enum(['triaged','claimed','needs_approval','waiting_reply','resolved','ignored'])}),
+    state:z.enum(threadStates)}),
 ]);
 
 export function a2aReference(apiHost:string) {
@@ -151,7 +151,7 @@ export async function a2a(request:Request,db:D1Database) {
         }
         const data=threadInput.safeParse(part.data);
         if (!data.success) return rpcError(id,-32602);
-        const row=await db.prepare(`SELECT t.id,t.state FROM threads t WHERE ${threadGuard('read')}`)
+        const row=await db.prepare(`SELECT t.id,t.state FROM threads t WHERE ${threadGuard()}`)
           .bind(...threadKey(principal,data.data.threadId,'read')).first<{id:string;state:string}>();
         const status=row ? {found:true,threadId:row.id,state:row.state} : {found:false};
         return rpcResult(id,{message:{messageId:crypto.randomUUID(),contextId:message.contextId || crypto.randomUUID(),

@@ -1,15 +1,14 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { findThread, type Thread } from '../../core/lease';
+import { threadGuard, threadKey, threadStates, type Thread } from '../../core/lease';
 import { setFollowup } from '../../core/followup';
-import { claim, finishLease, submitReply } from '../../core/state';
+import { claim, creatorActor, finishLease, inflightStatus, reconcileThread, submitReply } from '../../core/state';
 import { externalBody, leadAdminUrl, truncate } from '../../shared/safety';
 import { domainIds, ToolError, type Principal } from '../../shared/tenancy';
 import { syncSchemas, recordExternal } from './sync';
-import { reconcileThread } from '../../core/state';
 import { getOtp } from '../inbound/otp';
 
-const state = z.enum(['triaged','claimed','needs_approval','waiting_reply','resolved','ignored']);
+const state = z.enum(threadStates);
 const short = z.string().min(1).max(254);
 const thread = z.object({thread_id:short});
 const fence = z.number().int().nonnegative();
@@ -33,7 +32,7 @@ const finished=z.object({state,version:z.number()});
 const schemas = {
   ...syncSchemas,
   list_threads: {name:'list_threads',inputSchema:z.strictObject({
-    state:z.array(state).max(6).default(['triaged']),domain:short.optional(),tag:tag.optional(),mine:z.boolean().optional(),
+    state:z.array(state).max(threadStates.length).default(['triaged']),domain:short.optional(),tag:tag.optional(),mine:z.boolean().optional(),
     updated_after:fence.optional(),q:z.string().max(100).optional(),limit:z.number().int().min(1).max(50).default(20),cursor:short.optional(),
   }),outputSchema:z.object({tenant_slug:z.string(),threads:z.array(summary),next_cursor:z.string().nullable()})},
   get_thread: {name:'get_thread',inputSchema:z.strictObject({
@@ -58,18 +57,19 @@ export function toolSchemas() {
   }));
 }
 
-const creator=(name:unknown)=>String(name).includes(':') ? String(name) : 'agent:'+name;
 const epoch = (value: number) => new Date(value * 1000).toISOString();
 
-async function summarize(db: D1Database,row: Thread,leadPrefix?:string) {
-  const stats=await db.prepare(`SELECT (SELECT count(*) FROM messages WHERE tenant_id=?1 AND thread_id=?2) AS total,
-    EXISTS(SELECT 1 FROM outbound WHERE tenant_id=?1 AND thread_id=?2 AND status IN ('held','queued','sending','unknown')) AS inflight`)
-    .bind(row.tenant_id,row.id).first<{total:number;inflight:number}>();
+type SummaryRow=Thread & {message_count:number;has_inflight_outbound:number};
+const summaryFields=`t.*,d.name AS domain,
+  (SELECT count(*) FROM messages m WHERE m.tenant_id=t.tenant_id AND m.thread_id=t.id) AS message_count,
+  EXISTS(SELECT 1 FROM outbound o WHERE o.tenant_id=t.tenant_id AND o.thread_id=t.id AND o.${inflightStatus}) AS has_inflight_outbound`;
+
+function summarize(row:SummaryRow,leadPrefix?:string) {
   return {thread_id:row.id,domain:row.domain,our_addr:row.our_addr,counterparty:row.counterparty,state:row.state,
     tags:JSON.parse(row.tags),priority:row.priority,tainted:!!row.tainted,due_at:row.due_at,
     lease:row.lease_owner && row.lease_until ? {owner:row.lease_owner,until:row.lease_until} : null,
     last_actor:row.last_actor,last_outbound_actor:row.last_outbound_actor,last_outbound_at:row.last_outbound_at,
-    updated_at:row.updated_at,has_inflight_outbound:!!stats?.inflight,message_count:stats?.total ?? 0,last_inbound_at:row.last_inbound_at,version:row.version,
+    updated_at:row.updated_at,has_inflight_outbound:!!row.has_inflight_outbound,message_count:row.message_count,last_inbound_at:row.last_inbound_at,version:row.version,
     untrusted:{subject:row.subject,stage:row.stage,next_action:row.next_action,
       followup_due_at:row.followup_due_at,lead_url:row.lead_url && leadAdminUrl(row.lead_url,leadPrefix)}};
 }
@@ -105,7 +105,7 @@ export function registerTools(server: McpServer, db: D1Database, principal: Prin
       AND EXISTS(SELECT 1 FROM json_each(?3) WHERE value IN ('*',domains.id))`)
       .bind(principal.tenantId,domain,domainIds(principal,'read')).first()) throw new ToolError('NOT_FOUND');
     const query = input.q ? '%'+input.q.replace(/[%_\\]/g,match=>'\\'+match)+'%' : null;
-    const {results}=await db.prepare(`SELECT t.*,d.name AS domain,unixepoch() AS now FROM threads t
+    const {results}=await db.prepare(`SELECT ${summaryFields} FROM threads t
       JOIN domains d ON d.tenant_id=t.tenant_id AND d.id=t.domain_id AND d.status='active'
       WHERE t.tenant_id=?1 AND EXISTS(SELECT 1 FROM json_each(?2) WHERE value IN ('*',t.domain_id))
       AND (?3 IS NULL OR d.name=?3) AND t.state IN (SELECT value FROM json_each(?4))
@@ -114,20 +114,22 @@ export function registerTools(server: McpServer, db: D1Database, principal: Prin
       AND (?7 IS NULL OR t.subject LIKE ?7 ESCAPE '\\' OR t.counterparty LIKE ?7 ESCAPE '\\')
       AND (?10 IS NULL OR t.updated_at>?10) AND (?8 IS NULL OR t.id<?8) ORDER BY t.id DESC LIMIT ?9`)
       .bind(principal.tenantId,domainIds(principal,'read'),domain ?? null,JSON.stringify(input.state),input.tag ?? null,
-        input.mine ? principal.agent : null,query,input.cursor ?? null,input.limit+1,input.updated_after ?? null).all<Thread>();
+        input.mine ? principal.agent : null,query,input.cursor ?? null,input.limit+1,input.updated_after ?? null).all<SummaryRow>();
     const page=results.slice(0,input.limit);
-    return {tenant_slug:await tenantSlug(),threads:await Promise.all(page.map(row=>summarize(db,row,leadPrefix))),
+    return {tenant_slug:await tenantSlug(),threads:page.map(row=>summarize(row,leadPrefix)),
       next_cursor:results.length>input.limit ? page.at(-1)?.id : null};
   });
   register(schemas.get_thread,async input=>{
-    const row=await findThread(db,principal,input.thread_id,'read');
+    const row=await db.prepare(`SELECT ${summaryFields} FROM threads t JOIN domains d
+      ON d.tenant_id=t.tenant_id AND d.id=t.domain_id WHERE ${threadGuard()}`)
+      .bind(...threadKey(principal,input.thread_id,'read')).first<SummaryRow>();
     if (!row) throw new ToolError('NOT_FOUND');
     const [incoming,outbound,sent]=await db.batch<Record<string,unknown>>([
       db.prepare(`SELECT id,received_at,from_addr,from_name,subject,body_text,body_truncated,parse_status,entities
         FROM messages WHERE tenant_id=? AND thread_id=? ORDER BY received_at DESC,id DESC LIMIT ?`).bind(row.tenant_id,row.id,input.last_n),
-      db.prepare(`SELECT id AS outbound_id,status,policy_reasons,decision_note,created_by,decided_by,transport,superseded_by
+      db.prepare(`SELECT id AS outbound_id,status,policy_reasons,decision_note,${creatorActor} AS created_by,decided_by,transport,superseded_by
         FROM outbound WHERE tenant_id=? AND thread_id=? ORDER BY created_at DESC,id DESC LIMIT ?`).bind(row.tenant_id,row.id,20),
-      db.prepare(`SELECT id,body_text,COALESCE(sent_at,updated_at) AS sent_at,created_by,transport,provider_message_id FROM outbound WHERE tenant_id=? AND thread_id=? AND status='sent'
+      db.prepare(`SELECT id,body_text,COALESCE(sent_at,updated_at) AS sent_at,${creatorActor} AS created_by,transport,provider_message_id FROM outbound WHERE tenant_id=? AND thread_id=? AND status='sent'
         ORDER BY COALESCE(sent_at,updated_at) DESC,id DESC LIMIT ?`).bind(row.tenant_id,row.id,input.last_n),
     ]);
     const messages=incoming.results.map(message=>{
@@ -140,13 +142,13 @@ export function registerTools(server: McpServer, db: D1Database, principal: Prin
           body:body ? externalBody(body) : '',body_chars:body.length,truncated:!!message.body_truncated || body!==String(message.body_text ?? '')}};
     });
     const timeline=[...messages,...sent.results.map(o=>({message_id:o.id,direction:'out',sent_at:epoch(Number(o.sent_at)),
-      actor:creator(o.created_by),transport:o.transport,provider_message_id:o.provider_message_id,
+      actor:o.created_by,transport:o.transport,provider_message_id:o.provider_message_id,
       ...(o.transport==='worker_email' ? {ours:{body:truncate(String(o.body_text),input.max_chars_per_message)}}
         : {untrusted:{body:externalBody(truncate(String(o.body_text),input.max_chars_per_message))}})}))]
       .sort((a,b)=>('sent_at' in b ? b.sent_at : b.received_at).localeCompare('sent_at' in a ? a.sent_at : a.received_at))
       .slice(0,input.last_n);
-    return {tenant_slug:await tenantSlug(),thread:await summarize(db,row,leadPrefix),messages:timeline,outbound:outbound.results.map(o=>({
-      created_by:creator(o.created_by),decided_by:o.decided_by,transport:o.transport,superseded_by:o.superseded_by,
+    return {tenant_slug:await tenantSlug(),thread:summarize(row,leadPrefix),messages:timeline,outbound:outbound.results.map(o=>({
+      created_by:o.created_by,decided_by:o.decided_by,transport:o.transport,superseded_by:o.superseded_by,
       outbound_id:o.outbound_id,status:o.status,reasons:JSON.parse(String(o.policy_reasons)),decision_note:o.decision_note,
     }))};
   });

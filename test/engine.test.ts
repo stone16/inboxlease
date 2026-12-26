@@ -33,10 +33,9 @@ const submitReply=(db:D1Database, principal:Principal, input:Parameters<typeof s
   submitReplyForHost(db,principal,input,base.APP_HOST);
 const setup = async () => {
   await applyD1Migrations(db,bindings.MIGRATIONS);
-  for (const table of ['deliveries','webhooks','otp_codes','audit_log','thread_external_refs','outbound','messages','threads','tokens','domains','tenants']) {
-    await db.prepare('DELETE FROM '+table).run();
-  }
+  const tables=['deliveries','webhooks','otp_codes','audit_log','thread_external_refs','outbound','messages','threads','tokens','domains','tenants'];
   await db.batch([
+    ...tables.map(table=>db.prepare('DELETE FROM '+table)),
     db.prepare("INSERT INTO tenants(id,slug,plan,created_at) VALUES ('ten_a','shop-a','free',unixepoch()),('ten_b','shop-b','self_hosted',unixepoch())"),
     db.prepare("INSERT INTO domains(id,tenant_id,name,status,created_at,updated_at) VALUES (?,'ten_a','shop-a.example','active',0,0), (?,'ten_b','shop-b.example','active',0,0), (?,'ten_a','shop-c.example','active',0,0)").bind(domA,domB,domC),
   ]);

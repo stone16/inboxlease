@@ -292,7 +292,11 @@ test('A2A v1.0.1 JSON-RPC exposes only scoped, synchronous thread status', { tim
   ]) {
     const { error } = await rpc(method, params);
     assert.equal(error.code, code, method);
-    assert.ok(error.data.every(detail => detail['@type']));
+    assert.ok(Array.isArray(error.data) && error.data.length > 0, method);
+    for (const detail of error.data) {
+      assert.equal(detail['@type'], 'type.googleapis.com/google.rpc.ErrorInfo', method);
+      assert.ok(detail.reason, method);
+    }
   }
   for (const version of ['', '0.3', '1.0.1', '2.0']) {
     assert.equal((await rpc('ListTasks', {}, { 'A2A-Version': version })).error.code, -32009);

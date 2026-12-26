@@ -38,7 +38,7 @@ const preparedLiteral = /\.prepare\(\s*('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|\x60
 const scopePredicate = /\b(?:WHERE|ON|AND)\s+(?:\w+\.)?tenant_id\s*=\s*\?\d*/i;
 
 function scoped(sql:string,guard='',leaseGuard='') {
-  const expanded=sql.replace(/\$\{guard\}/g,guard).replace(/\$\{threadGuard\([^}]+\)\}/g,leaseGuard);
+  const expanded=sql.replace(/\$\{guard\}/g,guard).replace(/\$\{threadGuard\(\)\}/g,leaseGuard);
   const parts=expanded.split(/\bUNION(?:\s+ALL)?\b/i);
   return parts.every(part=>{
     if (!tenantTable.test(part)) return true;
