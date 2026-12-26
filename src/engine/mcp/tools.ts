@@ -2,7 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { threadGuard, threadKey, threadStates, type Thread } from '../../core/lease';
 import { setFollowup } from '../../core/followup';
-import { claim, creatorActor, finishLease, inflightStatus, reconcileThread, submitReply } from '../../core/state';
+import { claim, creatorActor, finishLease, inflightStatus, reconcileThread, submitReply, withdrawDraft } from '../../core/state';
 import { externalBody, leadAdminUrl, truncate } from '../../shared/safety';
 import { domainIds, ToolError, type Principal } from '../../shared/tenancy';
 import { syncSchemas, recordExternal } from './sync';
@@ -45,7 +45,9 @@ const schemas = {
   release_thread: {name:'release_thread',inputSchema:z.strictObject({...thread.shape,fence,tags_add:z.array(tag).max(20).optional(),
     tags_remove:z.array(tag).max(20).optional(),priority:z.number().int().min(1).max(3).optional(),note:z.string().max(500).optional()}),outputSchema:finished},
   resolve_thread: {name:'resolve_thread',inputSchema:z.strictObject({...thread.shape,fence,outcome:z.enum(['resolved','ignored']),reason:z.string().trim().min(1).max(500)}),outputSchema:finished},
-  submit_reply: {name:'submit_reply',inputSchema:z.strictObject({...thread.shape,fence,based_on_version:fence,idempotency_key:short,body_text:z.string().min(1).max(32768)}),outputSchema:z.object({outbound_id:z.string(),status:z.enum(['held','queued']),reasons:z.array(z.string()),thread_state:state})},
+  withdraw_draft: {name:'withdraw_draft',inputSchema:z.strictObject({...thread.shape,outbound_id:short}),
+    outputSchema:z.object({outbound_id:short,status:z.literal('cancelled'),thread_state:z.literal('triaged')})},
+  submit_reply: {name:'submit_reply',inputSchema:z.strictObject({...thread.shape,fence,based_on_version:fence,idempotency_key:short,agent_note:z.string().trim().min(1).max(500).optional(),body_text:z.string().min(1).max(32768)}),outputSchema:z.object({outbound_id:z.string(),status:z.enum(['held','queued']),reasons:z.array(z.string()),thread_state:state})},
   get_otp: {name:'get_otp',inputSchema:z.strictObject({domain:short,to_addr:short.optional(),sender_domain:short.optional()}),outputSchema:z.object({otp_id:z.string(),kind:z.enum(['code','link']),value:z.string(),sender_domain:z.string(),received_at:z.number(),expires_at:z.number()})},
 };
 
@@ -159,6 +161,7 @@ export function registerTools(server: McpServer, db: D1Database, principal: Prin
   register(schemas.claim_thread,input=>claim(db,principal,input.thread_id,input.lease_seconds,input.fence));
   register(schemas.release_thread,async input=>{const result=await finishLease(db,principal,input);notify();return result;});
   register(schemas.resolve_thread,input=>finishLease(db,principal,input));
+  register(schemas.withdraw_draft,async input=>{const result=await withdrawDraft(db,principal,input);notify();return result;});
   register(schemas.submit_reply,async input=>{const result=await submitReply(db,principal,input,appHost);notify();return result;});
   register(schemas.get_otp,input=>getOtp(db,principal,input));
 }

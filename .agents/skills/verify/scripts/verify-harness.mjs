@@ -580,7 +580,7 @@ async function cmdRun(stateDir, evidenceDir, onlyList) {
         assert.deepEqual(mcpSchema.tools.map(tool => tool.name).sort(), [
           'claim_thread', 'get_otp', 'get_thread', 'list_threads', 'reconcile_thread_state',
           'record_external_inbound', 'record_external_outbound', 'release_thread', 'resolve_thread',
-          'set_followup', 'submit_reply',
+          'set_followup', 'submit_reply', 'withdraw_draft',
         ]);
 
         const a2aSchemaRes = await fetch(`${state.appUrl}/docs/a2a-schema.json`);
@@ -710,7 +710,23 @@ async function cmdRun(stateDir, evidenceDir, onlyList) {
         assert.equal(persisted.outbound[0].outbound_id, draftOut.outbound_id);
         assert.equal(persisted.outbound[0].status, 'held');
 
+        const ref = { thread_id: state.seededThreadId, outbound_id: draftOut.outbound_id };
+        const denied = await mcpCall(state.apiUrl, tokens.reader, 'withdraw_draft', ref);
+        assert.equal(denied.httpStatus, 200);
+        assert.equal(denied.json.result.isError, true);
+        assert.equal(denied.json.result.structuredContent.code, 'NOT_FOUND');
+        const withdrawn = await mcpCall(state.apiUrl, tokens.worker, 'withdraw_draft', ref);
+        assert.equal(withdrawn.httpStatus, 200);
+        assert.equal(withdrawn.json.result.structuredContent.status, 'cancelled');
+        const after = await mcpCall(state.apiUrl, tokens.reader, 'get_thread', { thread_id: state.seededThreadId });
+        assert.equal(after.httpStatus, 200);
+        assert.equal(after.json.result.structuredContent.thread.state, 'triaged');
+        assert.equal(after.json.result.structuredContent.outbound[0].outbound_id, ref.outbound_id);
+        assert.equal(after.json.result.structuredContent.outbound[0].status, 'cancelled');
+
         return {
+          withdrawnState: after.json.result.structuredContent.thread.state,
+          negativeReaderWithdrawalCode: denied.json.result.structuredContent.code,
           negativeReaderClaimCode: deniedClaim.json.result.structuredContent.code,
           negativeOtpListCode: deniedList.json.result.structuredContent.code,
           outboundId: draftOut.outbound_id,

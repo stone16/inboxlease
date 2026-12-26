@@ -1,5 +1,6 @@
 import { byteLength, cleanHeader, cleanSubject, cleanText, detectOtp, id, mailbox, OUTBOUND_BODY_BYTES, sha256 } from '../shared/safety';
 import { ToolError, type Principal } from '../shared/tenancy';
+import { validateName } from './profile';
 import { findThread, threadGuard, threadKey } from './lease';
 import { fanout, ready } from './outbox';
 import { holdReasons, replySubject, subjectKey } from './policy';
@@ -63,12 +64,13 @@ export async function finishLease(db: D1Database, p: Principal, input: {
 }
 
 export async function submitReply(db: D1Database, p: Principal, input: {
-  thread_id: string; fence: number; based_on_version: number; idempotency_key: string; body_text: string;
+  thread_id: string; fence: number; based_on_version: number; idempotency_key: string; body_text: string; agent_note?: string;
 }, appHost: string) {
   const row = await findThread(db,p,input.thread_id);
   if (!row) throw new ToolError('NOT_FOUND');
   if (byteLength(input.body_text)>OUTBOUND_BODY_BYTES) throw new ToolError('BODY_TOO_LARGE');
-  const hash = await sha256(JSON.stringify([input.thread_id,input.fence,input.based_on_version,input.body_text]));
+  const hash = await sha256(JSON.stringify([input.thread_id,input.fence,input.based_on_version,input.body_text,
+    ...(input.agent_note===undefined ? [] : [input.agent_note])]));
   const previous = async () => {
     const existing = await db.prepare(`SELECT id,thread_id,domain_id,request_sha256,policy_reasons FROM outbound
       WHERE tenant_id=?1 AND created_by IN (?2,'agent:'||?2) AND idempotency_key=?3`).bind(p.tenantId,p.agent,input.idempotency_key)
@@ -81,14 +83,21 @@ export async function submitReply(db: D1Database, p: Principal, input: {
   if (replay) return replay;
   const limits = await tenantLimits(db,p.tenantId);
   const subject = replySubject(row.subject);
-  const [last, contact] = await db.batch([
+  const [last, contact, profile] = await db.batch([
     db.prepare(`SELECT rfc_message_id,references_hdr,entities FROM messages WHERE tenant_id=? AND thread_id=?
       ORDER BY received_at DESC,id DESC LIMIT 1`).bind(p.tenantId,row.id),
     db.prepare(`SELECT 1 FROM outbound WHERE tenant_id=? AND domain_id=? AND to_addr=? AND status='sent' LIMIT 1`)
       .bind(p.tenantId,row.domain_id,row.counterparty),
+    db.prepare(`SELECT COALESCE(m.display_name,d.display_name) AS name,COALESCE(m.footer_text,d.footer_text) AS footer
+      FROM domains d LEFT JOIN mailbox_profiles m ON m.tenant_id=d.tenant_id AND m.domain_id=d.id AND m.addr=?3
+      WHERE d.tenant_id=?1 AND d.id=?2`).bind(p.tenantId,row.domain_id,row.our_addr),
   ]);
+  const {name,footer}=profile.results[0] as {name:string|null;footer:string|null};
+  validateName(name);
+  const body=footer ? input.body_text+'\n\n'+footer : input.body_text;
+  if (byteLength(body)>OUTBOUND_BODY_BYTES) throw new ToolError('BODY_TOO_LARGE');
   const message = last.results[0] as {rfc_message_id: string | null; references_hdr: string | null; entities: string} | undefined;
-  const reasons = holdReasons(subject,input.body_text,!contact.results.length,!!row.tainted,
+  const reasons = holdReasons(subject,body,!contact.results.length,!!row.tainted,
     !!message && JSON.parse(message.entities).flags?.includes('automated_sender'));
   const referenceIds = ((message?.references_hdr ?? '')+' '+(message?.rfc_message_id ?? '')).match(/<[^<>\s]+>/g) ?? [];
   const references = referenceIds.length>11 ? [referenceIds[0],...referenceIds.slice(-10)] : referenceIds;
@@ -97,16 +106,16 @@ export async function submitReply(db: D1Database, p: Principal, input: {
   try {
     const [receipt] = await db.batch([
       db.prepare(`INSERT INTO outbound(id,tenant_id,domain_id,thread_id,created_by,idempotency_key,request_sha256,status,
-        from_addr,to_addr,subject,body_text,in_reply_to,references_hdr,based_on_version,policy_reasons,created_at,updated_at)
-        SELECT ?4,t.tenant_id,t.domain_id,t.id,'agent:'||?5,?6,?7,'held',t.our_addr,t.counterparty,?8,?9,?10,?11,t.version,?12,unixepoch(),unixepoch()
+        from_name,agent_note,from_addr,to_addr,subject,body_text,in_reply_to,references_hdr,based_on_version,policy_reasons,created_at,updated_at)
+        SELECT ?4,t.tenant_id,t.domain_id,t.id,'agent:'||?5,?6,?7,'held',?20,?21,t.our_addr,t.counterparty,?8,?9,?10,?11,t.version,?12,unixepoch(),unixepoch()
         FROM threads t WHERE ${threadGuard()} AND t.state='claimed' AND t.lease_owner=?5
         AND t.fence=?13 AND t.lease_until>=unixepoch() AND t.version=?14
         AND (?15 IS NULL OR ${outboundCount('?2','?16')}<?15)
         AND (?17 IS NULL OR ${outboundCount('?2','?18')}<?17)
         AND (SELECT count(*) FROM outbound WHERE tenant_id=?2 AND transport='worker_email' AND created_by IN (?5,'agent:'||?5) AND created_at>unixepoch()-3600)<?19`)
-        .bind(...threadKey(p,row.id),out,p.agent,input.idempotency_key,hash,subject,input.body_text,
+        .bind(...threadKey(p,row.id),out,p.agent,input.idempotency_key,hash,subject,body,
           cleanHeader(message?.rfc_message_id ?? '') || null,references.join(' ') || null,JSON.stringify(reasons),
-          input.fence,input.based_on_version,limits.outboundMonth,limits.month,limits.outboundDay,limits.day,p.sendsPerHour),
+          input.fence,input.based_on_version,limits.outboundMonth,limits.month,limits.outboundDay,limits.day,p.sendsPerHour,name,input.agent_note ?? null),
       db.prepare(`UPDATE threads SET state='needs_approval',lease_owner=NULL,lease_until=NULL,version=version+1,
         updated_at=unixepoch(),last_actor='agent:'||?4 WHERE tenant_id=?1 AND id=?3 AND ${guard}`).bind(p.tenantId,out,row.id,p.agent),
       fanout(db,p.tenantId,row.domain_id,'approval.requested',
@@ -372,7 +381,7 @@ export async function recordInbound(db: D1Database, m: {
 
 export interface SendingRow {
   id:string; tenant_id:string; domain_id:string; thread_id:string; version:number; attempts:number;
-  from_addr:string; to_addr:string; body_text:string; subject:string; in_reply_to:string|null; references_hdr:string|null;
+  from_name:string|null; from_addr:string; to_addr:string; body_text:string; subject:string; in_reply_to:string|null; references_hdr:string|null;
 }
 
 export async function settleSend(db: D1Database,row: SendingRow,status: 'queued'|'sent'|'failed'|'unknown',code: string|null,
@@ -607,4 +616,44 @@ export async function appendExternal(db:D1Database,m:SyncMail) {
   if (!results[0].meta.changes) return null;
   return {thread_id:thread,...(transport?{outbound_id:target}:{message_id:target}),deduplicated:false,
     conflict:results.at(-1)?.results[0]?.status??null};
+}
+
+export const draftLifetimeSeconds=5*24*60*60;
+
+type DraftRef={tenant_id:string;domain_id:string;thread_id:string;id:string};
+
+export async function withdrawDraft(db:D1Database,p:Principal,input:{thread_id:string;outbound_id:string}) {
+  const thread=await findThread(db,p,input.thread_id);
+  if (!thread || !await cancelHeld(db,{tenant_id:p.tenantId,domain_id:thread.domain_id,thread_id:thread.id,id:input.outbound_id},p))
+    throw new ToolError('NOT_FOUND');
+  return {outbound_id:input.outbound_id,status:'cancelled',thread_state:'triaged'};
+}
+
+export async function expireHeld(db:D1Database,row:DraftRef) {
+  return cancelHeld(db,row);
+}
+
+async function cancelHeld(db:D1Database,row:DraftRef,p?:Principal) {
+  const receipt=id('aud');
+  const actor=p ? 'agent:'+p.agent : 'system:cron';
+  const [result]=await db.batch([
+    db.prepare(`INSERT INTO audit_log(id,tenant_id,at,actor,action,domain_id,thread_id,target_id)
+      SELECT ?5,t.tenant_id,unixepoch(),?6,?7,t.domain_id,t.id,o.id FROM threads t
+      JOIN outbound o ON o.tenant_id=t.tenant_id AND o.domain_id=t.domain_id AND o.thread_id=t.id
+      WHERE t.tenant_id=?2 AND t.id=?1 AND t.domain_id=?4 AND t.state IN ('needs_approval','waiting_reply')
+      AND o.id=?8 AND o.status='held'
+      AND ${p ? threadGuard()+" AND o.created_by=?6" : "o.created_at<unixepoch()-?3"}`)
+      .bind(row.thread_id,row.tenant_id,p ? threadKey(p,row.thread_id)[2] : draftLifetimeSeconds,row.domain_id,receipt,actor,
+        p ? 'outbound.withdraw' : 'outbound.expire',row.id),
+    db.prepare(`UPDATE outbound SET status='cancelled',version=version+1,updated_at=unixepoch(),
+      decided_at=unixepoch(),decided_by=?4,decision_note=?5
+      WHERE tenant_id=?1 AND id=?2 AND EXISTS(SELECT 1 FROM audit_log WHERE tenant_id=?1 AND id=?3)`)
+      .bind(row.tenant_id,row.id,receipt,actor,p ? 'withdrawn' : 'expired'),
+    db.prepare(`UPDATE threads SET state='triaged',version=version+1,updated_at=unixepoch(),last_actor=?4,
+      lease_owner=NULL,lease_until=NULL WHERE tenant_id=?1 AND id=?2
+      AND EXISTS(SELECT 1 FROM audit_log WHERE tenant_id=?1 AND id=?3)`)
+      .bind(row.tenant_id,row.thread_id,receipt,actor),
+    ready(db,row.tenant_id,row.domain_id,row.thread_id,'voided','audit_log',receipt),
+  ]);
+  return !!result.meta.changes;
 }

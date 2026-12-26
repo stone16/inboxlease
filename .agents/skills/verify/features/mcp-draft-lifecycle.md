@@ -28,4 +28,4 @@ Preconditions:
 
 - `submit_reply` never sends outbound mail automatically; every agent draft stops at `held` awaiting human approval in the console.
 - Missing `draft:` scope on `claim_thread` intentionally returns `NOT_FOUND` rather than revealing whether the thread exists.
-- Running `mcp-draft-lifecycle` mutates the seeded thread from `triaged` to `needs_approval`; launch a fresh `--state-dir` if you need a clean `triaged` state again.
+- A Reader cannot withdraw the draft. The author calls `withdraw_draft` and a Reader confirms `cancelled` and `triaged`. Use fresh state for each run.
