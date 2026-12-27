@@ -1156,3 +1156,27 @@ it('counts distinct explicit scopes before issuing a token',async()=>{
   expect((await db.prepare("SELECT scopes FROM tokens WHERE tenant_id='ten_a'").all()).results)
     .toEqual([{scopes:JSON.stringify(['read:'+domA])}]);
 });
+
+it.each(['send_failed','E_RATE_LIMIT_EXCEEDED','timeout'])('logs only a fixed login delivery outcome for %s',async(code)=>{
+  const warn=vi.spyOn(console,'warn').mockImplementation(()=>{});
+  const send=vi.fn(async()=>{
+    if (code!=='timeout') throw Object.assign(new Error(owner),{code:code==='send_failed' ? owner : code});
+    await vi.advanceTimersByTimeAsync(30_000);
+    return new Promise<never>(()=>{});
+  });
+  try {
+    const browser=new Browser({...base,EMAIL:{send} as SendEmail});
+    vi.useFakeTimers({toFake:['setTimeout','clearTimeout']});
+    expect(await requestSignup(browser,owner)).toBeUndefined();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls).toEqual([[{event:'login_link_send_failed',code}]]);
+    expect(vi.getTimerCount()).toBe(0);
+    warn.mockClear();
+    expect(await requestSignup(new Browser(),owner)).toContain('/auth/verify?t=');
+    expect(warn).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+    warn.mockRestore();
+  }
+});
