@@ -1,6 +1,6 @@
 # InboxLease: the agent email control plane
 
-InboxLease is an Agent Email Control Plane: an MCP safety gate between AI agents and a mailbox. In Core `main` at `35a7401` (package 0.1.7, latest tagged release `v0.1.5`), an agent token can hold three scopes (`read`, `draft`, `otp`) and zero send scopes. Every reply an agent drafts waits for a human approver before it reaches the mail provider.
+InboxLease is an Agent Email Control Plane: an MCP safety gate between AI agents and a mailbox. In Core 0.1.8, an agent token can hold four scopes (`read`, `draft`, `sync`, `otp`) and zero send scopes. Every reply an agent drafts waits for a human approver before it reaches the mail provider.
 
 This page states what that gate does today and what is still planned. Each claim links to the code that implements it and carries one of three labels:
 
