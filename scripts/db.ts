@@ -23,7 +23,7 @@ export function adminContext(args:string[]) {
     try {
       output=execFileSync(resolve('node_modules/.bin/wrangler'),['d1','execute','DB',remoteIndex>=0?'--remote':'--local',
         '--config',config,'--json','--command',rendered],{encoding:'utf8',env:{...process.env,WRANGLER_SEND_METRICS:'false'},
-        stdio:['ignore','pipe','pipe']});
+        timeout:60_000,stdio:['ignore','pipe','pipe']});
     } catch { throw new Error('Wrangler D1 execution failed. Check the config, database binding and migration.'); }
     const [result]=JSON.parse(output);
     if (!result?.success) throw new Error('D1 execution failed.');
