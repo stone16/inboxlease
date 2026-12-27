@@ -53,6 +53,8 @@ Apply Core migration `0007_security_limits.sql` through the Core D1 migration le
 
 Apply `0008_external_sync.sql` after 0007 before deploying Core 0.1.8. Existing outbound rows default to `worker_email`. Enable Syncer tokens only after all Workers reading the database have upgraded, so every quota query excludes external mail.
 
+Apply `0009_mailbox_profiles.sql` after 0008 before deploying the mailbox profile changes. It adds domain and mailbox display names and footers, outbound sender names and agent notes, and an index for held mail.
+
 | Variable | Configuration |
 | --- | --- |
 | `LEAD_URL_PREFIX` | Optional. Set the HTTPS origin and literal path prefix, for example `https://admin.example/leads`. Core matches the exact origin and full path segments and accepts an optional `?lead=…` query on a lead link. Configure the prefix before switching versions if agents already use lead links. |

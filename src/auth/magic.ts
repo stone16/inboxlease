@@ -6,6 +6,8 @@ import { randomToken, sessionCookie, setCookie, tokenPattern } from './security'
 
 import { canSignIn, provision } from './signup';
 
+const deliveryCodes=new Set(['E_RATE_LIMIT_EXCEEDED','E_DAILY_LIMIT_EXCEEDED','E_EMAIL_SENDING_NOT_READY']);
+const sendTimeout=Symbol('login send timeout');
 const sessionAge=14*86400;
 
 function loginIp(ip:string) {
@@ -53,8 +55,22 @@ export async function requestLink(env:Env,ctx:Pick<ExecutionContext,'waitUntil'>
       .bind(tokenId,dailyLimit).run();
     if (!reserved.meta.changes) return;
     const link='https://'+env.APP_HOST+'/auth/verify?t='+token;
-    await env.EMAIL.send({from:env.LOGIN_FROM,to:email,subject:'Sign in to inboxlease',text:'Confirm sign-in: '+link});
-  })().catch(()=>undefined));
+    let timer:ReturnType<typeof setTimeout>;
+    const timeout=new Promise<never>((_,reject)=>{
+      timer=setTimeout(()=>reject(sendTimeout),30_000);
+    });
+    try {
+      await Promise.race([timeout,
+        env.EMAIL.send({from:env.LOGIN_FROM,to:email,subject:'Sign in to inboxlease',text:'Confirm sign-in: '+link}),
+      ]);
+    } finally {
+      clearTimeout(timer!);
+    }
+  })().catch(error=>{
+    const providerCode=error?.code;
+    const code=error===sendTimeout ? 'timeout' : deliveryCodes.has(providerCode) ? providerCode : 'send_failed';
+    console.warn({event:'login_link_send_failed',code});
+  }));
 }
 
 export async function inspectLink(env:Env,token:string,binding:string) {

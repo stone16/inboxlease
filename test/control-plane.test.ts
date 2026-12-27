@@ -1127,3 +1127,79 @@ it('looks up status within each tenant thread for the default and outbound-filte
     {id:'out_a',status:'sent'},{id:'out_b',status:'sent'},{id:'out_wait',status:'held'},
   ]);
 });
+
+it('limits mailbox navigation while retaining a selected mailbox beyond the list',async()=>{
+  await db.prepare(`WITH RECURSIVE boxes(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM boxes WHERE n<105)
+    INSERT INTO threads(id,tenant_id,domain_id,our_addr,counterparty,subject,state,last_actor,created_at,updated_at)
+    SELECT 'thr_box'||n,'ten_a',?,printf('box%03d@shop-a.example',n),'buyer@customer.example',
+      'Mailbox subject '||n,'triaged','system',0,0 FROM boxes`).bind(domA).run();
+  const browser=new Browser();
+  await browser.login();
+  const list=await browser.hit('/console/threads');
+  expect(list.status).toBe(200);
+  const sidebar=(await list.text()).split('<aside class="mailboxes"')[1].split('</aside>')[0];
+  expect(sidebar.match(/href="[^"]*mailbox=/g)).toHaveLength(100);
+  const filtered=await browser.hit('/console/threads?mailbox=box105@shop-a.example');
+  expect(filtered.status).toBe(200);
+  const page=await filtered.text();
+  expect(page).toMatch(/<option value="box105@shop-a\.example"\s+selected>/);
+  expect(page).toContain('Mailbox subject 105');
+  expect(page).not.toContain('Mailbox subject 104');
+});
+
+it('counts distinct explicit scopes before issuing a token',async()=>{
+  const browser=new Browser();
+  await browser.login();
+  const issue=(scope:string[],preset='')=>browser.hit('/console/agents',{action:'issue',agent:'reader',domain:domA,scope,preset});
+  expect((await issue(Array(5).fill('read'))).status).toBe(200);
+  expect((await issue(['read','draft','sync','otp','other'],'reader')).status).toBe(400);
+  expect((await db.prepare("SELECT scopes FROM tokens WHERE tenant_id='ten_a'").all()).results)
+    .toEqual([{scopes:JSON.stringify(['read:'+domA])}]);
+});
+
+it.each(['send_failed','E_RATE_LIMIT_EXCEEDED','timeout'])('logs only a fixed login delivery outcome for %s',async(code)=>{
+  const warn=vi.spyOn(console,'warn').mockImplementation(()=>{});
+  const send=vi.fn(async()=>{
+    if (code!=='timeout') throw Object.assign(new Error(owner),{code:code==='send_failed' ? owner : code});
+    await vi.advanceTimersByTimeAsync(30_000);
+    return new Promise<never>(()=>{});
+  });
+  try {
+    const browser=new Browser({...base,EMAIL:{send} as SendEmail});
+    vi.useFakeTimers({toFake:['setTimeout','clearTimeout']});
+    expect(await requestSignup(browser,owner)).toBeUndefined();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls).toEqual([[{event:'login_link_send_failed',code}]]);
+    expect(vi.getTimerCount()).toBe(0);
+    warn.mockClear();
+    expect(await requestSignup(new Browser(),owner)).toContain('/auth/verify?t=');
+    expect(warn).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+    warn.mockRestore();
+  }
+});
+
+it('keeps all active compose senders available beyond the domain navigation limit',async()=>{
+  await db.prepare(`WITH RECURSIVE names(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM names WHERE n<105)
+    INSERT INTO domains(id,tenant_id,name,status,created_at,updated_at)
+    SELECT 'dom_'||n,'ten_a',printf('a%03d.example',n),'active',0,0 FROM names`).run();
+  const browser=new Browser();
+  await browser.login();
+  const path='/console/compose?mailbox=sales%40a105.example';
+  const response=await browser.hit(path);
+  expect(response.status).toBe(200);
+  const page=await response.text();
+  const sidebar=page.split('<aside class="mailboxes"')[1].split('</aside>')[0];
+  expect(sidebar).toContain('a100.example');
+  expect(sidebar).not.toContain('a101.example');
+  expect(page).toMatch(/<option value="a105\.example"\s+selected>/);
+  const unfiltered=await (await browser.hit('/console/compose')).text();
+  expect(unfiltered).toContain('<option value="a105.example"');
+  expect(unfiltered).not.toContain('<option value="shop-b.example"');
+  const retry=await browser.hit(path,{from_local:'sales',from_domain:'a104.example',to:'buyer@customer.example',
+    subject:'Synthetic message',body:' ',idempotency_key:'00'.repeat(32)});
+  expect(retry.status).toBe(422);
+  expect(await retry.text()).toMatch(/<option value="a104\.example"\s+selected>/);
+});
