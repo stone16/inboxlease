@@ -204,11 +204,24 @@ async function mcpClient(scopes=p.scopes) {
     const body=await response.json<{result?:{tools?:{name:string}[];structuredContent?:Record<string,unknown>};error?:unknown}>();
     await Promise.all(pending);
     expect(response.status,JSON.stringify(body)).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.get('Content-Type')).toContain('application/json');
     expect(body.error).toBeUndefined();
     return body.result!;
   };
   return rpc;
 }
+
+it('keeps MCP authentication and initialization responses private',async()=>{
+  const request=new Request('https://api.mail-gw.example.net/mcp',{method:'POST'});
+  const response=await worker.fetch(request as Parameters<typeof worker.fetch>[0],base,tick().ctx as ExecutionContext);
+  expect(response.status).toBe(401);
+  expect(response.headers.get('WWW-Authenticate')).toBe('Bearer');
+  expect(response.headers.get('Cache-Control')).toBe('no-store');
+  const rpc=await mcpClient();
+  expect(await rpc('initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'test',version:'1'}}))
+    .toMatchObject({serverInfo:{name:'inboxlease'}});
+});
 
 it('lists the stateless MCP tools and calls existing tools with untrusted HTML content',async()=>{
   await receive(contact);
