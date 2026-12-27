@@ -1180,3 +1180,26 @@ it.each(['send_failed','E_RATE_LIMIT_EXCEEDED','timeout'])('logs only a fixed lo
     warn.mockRestore();
   }
 });
+
+it('keeps all active compose senders available beyond the domain navigation limit',async()=>{
+  await db.prepare(`WITH RECURSIVE names(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM names WHERE n<105)
+    INSERT INTO domains(id,tenant_id,name,status,created_at,updated_at)
+    SELECT 'dom_'||n,'ten_a',printf('a%03d.example',n),'active',0,0 FROM names`).run();
+  const browser=new Browser();
+  await browser.login();
+  const path='/console/compose?mailbox=sales%40a105.example';
+  const response=await browser.hit(path);
+  expect(response.status).toBe(200);
+  const page=await response.text();
+  const sidebar=page.split('<aside class="mailboxes"')[1].split('</aside>')[0];
+  expect(sidebar).toContain('a100.example');
+  expect(sidebar).not.toContain('a101.example');
+  expect(page).toMatch(/<option value="a105\.example"\s+selected>/);
+  const unfiltered=await (await browser.hit('/console/compose')).text();
+  expect(unfiltered).toContain('<option value="a105.example"');
+  expect(unfiltered).not.toContain('<option value="shop-b.example"');
+  const retry=await browser.hit(path,{from_local:'sales',from_domain:'a104.example',to:'buyer@customer.example',
+    subject:'Synthetic message',body:' ',idempotency_key:'00'.repeat(32)});
+  expect(retry.status).toBe(422);
+  expect(await retry.text()).toMatch(/<option value="a104\.example"\s+selected>/);
+});

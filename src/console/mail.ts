@@ -123,8 +123,14 @@ export async function mail(env:Env,member:Member,base:string,url:URL,csrf:string
       name==='state' ? stateWord(value) : name==='category' ? displayWord(value) : undefined;
     return filterLabels[name]+': '+(label ?? value);
   }).join(' · ');
+  const senderDomains=domains.results.map(domain=>domain.name);
+  if (selection && 'compose' in selection && senderDomains.length===100) {
+    const remaining=await db.prepare("SELECT name FROM domains WHERE tenant_id=? AND status='active' AND name>? ORDER BY name")
+      .bind(tenant,senderDomains.at(-1)).all<{name:string}>();
+    for (const domain of remaining.results) senderDomains.push(domain.name);
+  }
   const read=threadId ? await reader(env,member,base,csrf,params,threadId,form) :
-    selection ? composer(env,base,csrf,params,domains.results.map(domain=>domain.name),form) : results.length ? html`<p class="muted">Select a thread</p>` : '';
+    selection ? composer(env,base,csrf,params,senderDomains,form) : results.length ? html`<p class="muted">Select a thread</p>` : '';
   if (read===null) return null;
   return html`<div class="mail-layout ${selection ? 'mail-detail' : ''}">
     <aside class="mailboxes" aria-label="Mailboxes" tabindex="0"><details><summary>Mailboxes and categories</summary>
