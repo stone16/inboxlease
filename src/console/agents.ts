@@ -24,7 +24,8 @@ export async function agentAction(env:Env,member:Member,form:URLSearchParams) {
       const agent=form.get('agent') ?? '';
       if (!/^[a-zA-Z0-9_-]{1,48}$/.test(agent) || !domains.length || domains.length>25) throw new ToolError('INVALID_TOKEN');
       const preset=form.get('preset');
-      const explicit=form.getAll('scope');
+      const explicit=[...new Set(form.getAll('scope'))];
+      if (explicit.length>4) throw new ToolError('INVALID_SCOPE');
       const actions=preset==='reader' ? ['read']
         : explicit.length ? explicit : preset==='otp' ? ['otp'] : preset==='syncer' ? ['read','sync'] : preset==='worker' ? ['read','draft'] : [];
       const scopes=domains.flatMap(domain=>actions.map(action=>action+':'+domain));

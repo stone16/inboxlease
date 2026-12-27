@@ -1146,3 +1146,13 @@ it('limits mailbox navigation while retaining a selected mailbox beyond the list
   expect(page).toContain('Mailbox subject 105');
   expect(page).not.toContain('Mailbox subject 104');
 });
+
+it('counts distinct explicit scopes before issuing a token',async()=>{
+  const browser=new Browser();
+  await browser.login();
+  const issue=(scope:string[],preset='')=>browser.hit('/console/agents',{action:'issue',agent:'reader',domain:domA,scope,preset});
+  expect((await issue(Array(5).fill('read'))).status).toBe(200);
+  expect((await issue(['read','draft','sync','otp','other'],'reader')).status).toBe(400);
+  expect((await db.prepare("SELECT scopes FROM tokens WHERE tenant_id='ten_a'").all()).results)
+    .toEqual([{scopes:JSON.stringify(['read:'+domA])}]);
+});
