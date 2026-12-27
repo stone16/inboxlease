@@ -1127,3 +1127,22 @@ it('looks up status within each tenant thread for the default and outbound-filte
     {id:'out_a',status:'sent'},{id:'out_b',status:'sent'},{id:'out_wait',status:'held'},
   ]);
 });
+
+it('limits mailbox navigation while retaining a selected mailbox beyond the list',async()=>{
+  await db.prepare(`WITH RECURSIVE boxes(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM boxes WHERE n<105)
+    INSERT INTO threads(id,tenant_id,domain_id,our_addr,counterparty,subject,state,last_actor,created_at,updated_at)
+    SELECT 'thr_box'||n,'ten_a',?,printf('box%03d@shop-a.example',n),'buyer@customer.example',
+      'Mailbox subject '||n,'triaged','system',0,0 FROM boxes`).bind(domA).run();
+  const browser=new Browser();
+  await browser.login();
+  const list=await browser.hit('/console/threads');
+  expect(list.status).toBe(200);
+  const sidebar=(await list.text()).split('<aside class="mailboxes"')[1].split('</aside>')[0];
+  expect(sidebar.match(/href="[^"]*mailbox=/g)).toHaveLength(100);
+  const filtered=await browser.hit('/console/threads?mailbox=box105@shop-a.example');
+  expect(filtered.status).toBe(200);
+  const page=await filtered.text();
+  expect(page).toMatch(/<option value="box105@shop-a\.example"\s+selected>/);
+  expect(page).toContain('Mailbox subject 105');
+  expect(page).not.toContain('Mailbox subject 104');
+});

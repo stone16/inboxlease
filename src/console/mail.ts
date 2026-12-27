@@ -73,11 +73,11 @@ export async function mail(env:Env,member:Member,base:string,url:URL,csrf:string
   const list=base+'/threads';
   const threadId=selection && 'thread' in selection ? selection.thread : undefined;
   const [domains,addresses,tags]=await Promise.all([
-    db.prepare("SELECT name FROM domains WHERE tenant_id=? AND status='active' ORDER BY name")
+    db.prepare("SELECT name FROM domains WHERE tenant_id=? AND status='active' ORDER BY name LIMIT 100")
       .bind(tenant).all<{name:string}>(),
     db.prepare(`SELECT d.name,t.our_addr,COUNT(CASE WHEN t.state='triaged' THEN 1 END) AS pending
       FROM threads t JOIN domains d ON d.tenant_id=t.tenant_id AND d.id=t.domain_id
-      WHERE t.tenant_id=? AND d.status='active' AND t.channel='email' GROUP BY d.name,t.our_addr ORDER BY d.name,t.our_addr`)
+      WHERE t.tenant_id=? AND d.status='active' AND t.channel='email' GROUP BY d.name,t.our_addr ORDER BY d.name,t.our_addr LIMIT 100`)
       .bind(tenant).all<{name:string;our_addr:string;pending:number}>(),
     db.prepare(`SELECT j.value AS tag FROM threads t,json_each(t.tags) j
       WHERE t.tenant_id=? AND j.type='text' AND j.value NOT GLOB 'topic:*' AND j.value NOT GLOB 'hide-topic:*' GROUP BY j.value ORDER BY count(*) DESC,j.value LIMIT 20`)
