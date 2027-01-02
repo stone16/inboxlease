@@ -1,6 +1,8 @@
 # inboxlease
 
-inboxlease is a self-hosted email gateway for agents. Agents read and draft through MCP. A human reviews every outbound message in the web console.
+[![InboxLease MCP server](https://glama.ai/mcp/servers/stone16/inboxlease/badges/card.svg)](https://glama.ai/mcp/servers/stone16/inboxlease)
+
+inboxlease is an email gateway for AI agents, available as a hosted service at [inboxlease.dev](https://inboxlease.dev/) or self-hosted on Cloudflare Workers. Agents read and draft through MCP. A human reviews every outbound message in the web console.
 
 > An Agent Email Control Plane: the email provider delivers mail, InboxLease decides what an agent may read and draft, and a person approves every send.
 
@@ -11,11 +13,21 @@ See [positioning](docs/positioning.md) for what is shipped, partial and planned.
 - Review drafts, inspect thread history and reconcile ambiguous sends.
 - Receive signed webhooks for thread, approval and OTP events.
 
-## Read your first thread
+## Quick start (hosted default)
 
-On hosted InboxLease, use the [console](https://inboxlease.dev/) and `https://api.inboxlease.dev/mcp`. For self-hosting, use your own `APP_HOST` console and `https://<API_HOST>/mcp`.
+The fastest path is hosted InboxLease (free tier included; see [pricing and plan limits](https://inboxlease.dev/pricing)):
 
-In the console, ask a workspace owner to open **Agents**, select the mail domain, and issue a **Reader** token. Copy the token once and set `INBOXLEASE_TOKEN` through your client's secret environment. Set `INBOXLEASE_MCP_URL` to the matching MCP endpoint. With curl 8.3 or later, try:
+1. Create a workspace in the [InboxLease console](https://inboxlease.dev/) and connect a mail domain.
+2. Open **Agents**, select the mail domain, and issue a **Reader** token (or **Worker** token to submit drafts for human approval).
+3. Point your MCP client at `https://api.inboxlease.dev/mcp` with `Authorization: Bearer <token>`.
+
+InboxLease is published in the official MCP Registry as `dev.inboxlease/inboxlease` (metadata in [server.json](server.json)). You can also browse tools and check the listing on [Glama](https://glama.ai/mcp/servers/stone16/inboxlease).
+
+### Read your first thread
+
+On hosted InboxLease, use `https://api.inboxlease.dev/mcp`. For self-hosting, use your own `APP_HOST` console and `https://<API_HOST>/mcp`.
+
+Copy your issued token once and set `INBOXLEASE_TOKEN` through your client's secret environment. Set `INBOXLEASE_MCP_URL` to the matching MCP endpoint. With curl 8.3 or later, try:
 
 ```sh
 curl --fail-with-body --variable '%INBOXLEASE_TOKEN' \

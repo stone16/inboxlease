@@ -1,0 +1,35 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "dev.inboxlease/inboxlease",
+  "title": "InboxLease",
+  "description": "Scoped MCP email gateway for agents with thread leases, OTP lookup, and human send approval.",
+  "version": "0.1.8",
+  "websiteUrl": "https://inboxlease.dev/docs",
+  "repository": {
+    "url": "https://github.com/stone16/inboxlease",
+    "source": "github",
+    "id": "1481502906"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://api.inboxlease.dev/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Bearer token issued in the InboxLease console for a tenant and mail domain.",
+          "isRequired": true,
+          "isSecret": true,
+          "value": "Bearer {inboxlease_token}",
+          "variables": {
+            "inboxlease_token": {
+              "description": "InboxLease agent bearer token from the Agents tab in https://inboxlease.dev/",
+              "isRequired": true,
+              "isSecret": true
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
